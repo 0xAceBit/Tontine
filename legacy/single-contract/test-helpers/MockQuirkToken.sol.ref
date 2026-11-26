@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+
+/// @title TEST ONLY: MockQuirkToken
+/// @notice Configurable misbehaving ERC20: fee-on-transfer, allowance not spent, reentrancy hook.
+contract MockQuirkToken is ERC20 {
+    uint256 public feeBps;
+    bool public skipAllowanceSpend;
+
+    // reMode: 0 off, 1 swallow the reentrant call's failure, 2 bubble the failure up
+    uint8 public reMode;
+    bool public reOnPull;
+    bool public reOnPush;
+    address public reTarget;
+    bytes public reData;
+    uint256 public reAttempts;
+    bool public reLastOk;
+    bytes4 public reLastSel;
+
+    constructor() ERC20("Quirk", "QRK") {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function setFeeBps(uint256 v) external {
+        feeBps = v;
+    }
+
+    function setSkipAllowanceSpend(bool v) external {
+        skipAllowanceSpend = v;
+    }
+
+    function setReentry(address target, bytes calldata data, uint8 mode, bool onPull, bool onPush) external {
+        reTarget = target;
+        reData = data;
+        reMode = mode;
+        reOnPull = onPull;
+        reOnPush = onPush;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) public override returns (bool) {
+        if (!skipAllowanceSpend) _spendAllowance(from, msg.sender, amount);
+        uint256 fee = (amount * feeBps) / 10000;
+        _transfer(from, to, amount - fee);
+        if (fee != 0) _transfer(from, address(0xdead), fee);
+        if (reOnPull) _reenter();
+        return true;
+    }
+
+    function transfer(address to, uint256 amount) public override returns (bool) {
+        _transfer(msg.sender, to, amount);
+        if (reOnPush) _reenter();
+        return true;
+    }
+
+    function _reenter() internal {
+        if (reMode == 0) return;
+        (bool ok, bytes memory ret) = reTarget.call(reData);
+        reAttempts++;
+        reLastOk = ok;
+        reLastSel = ret.length >= 4 ? bytes4(ret) : bytes4(0);
+        if (!ok && reMode == 2) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
+    }
+}

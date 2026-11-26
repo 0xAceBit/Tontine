@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+contract StackyCircleAdminTest is StackyBase {
+    // ---------- constructor ----------
+
+    function test_Constructor_SetsState() public view {
+        assertEq(address(sc.agentId()), address(ids));
+        assertEq(sc.owner(), owner);
+        assertEq(sc.nextCircleId(), 1);
+        assertFalse(sc.paused());
+        assertEq(sc.MIN_SIZE(), 3);
+        assertEq(sc.MAX_SIZE(), 20);
+    }
+
+    function test_Constructor_RevertsZeroAgentId() public {
+        vm.expectRevert(StackyCircle.ZeroAddress.selector);
+        new StackyCircle(address(0), owner);
+    }
+
+    function test_Constructor_RevertsAgentIdWithoutCode() public {
+        vm.expectRevert(StackyCircle.ZeroAddress.selector);
+        new StackyCircle(makeAddr("eoa"), owner);
+    }
+
+    function test_Constructor_RevertsZeroOwner() public {
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0)));
+        new StackyCircle(address(ids), address(0));
+    }
+
+    // ---------- createCircle ----------
+
+    function test_Create_StoresConfigAndEmits() public {
+        uint40 dl = uint40(block.timestamp + 3 days);
+        bytes32 h = keccak256("x");
+        vm.expectEmit(true, true, false, true, address(sc));
+        emit StackyCircle.CircleCreated(1, address(this), address(tok), C, 5, DUR, dl);
+        uint256 id = sc.createCircle(address(tok), C, 5, DUR, dl, h);
+        assertEq(id, 1);
+        assertEq(sc.nextCircleId(), 2);
+        StackyCircle.Circle memory c = sc.getCircle(id);
+        assertEq(c.token, address(tok));
+        assertEq(c.contribution, C);
+        assertEq(c.size, 5);
+        assertEq(c.roundDuration, DUR);
+        assertEq(c.joinDeadline, dl);
+        assertEq(c.inviteHash, h);
+        assertEq(c.startTime, 0);
+        assertEq(c.joined, 0);
+        assertEq(c.closedRounds, 0);
+    }
+
+    function test_Create_IdsIncrement() public {
+        assertEq(_create(3), 1);
+        assertEq(_create(4), 2);
+        assertEq(_create(5), 3);
+    }
+
+    function test_Create_BoundaryValuesAccepted() public {
+        uint40 dl = uint40(block.timestamp + 30 days);
+        sc.createCircle(address(tok), 1, 3, 1 days, dl, 0);
+        sc.createCircle(address(tok), 1, 20, 90 days, dl, 0);
+        sc.createCircle(address(tok), uint256(type(uint128).max) / 20, 20, DUR, dl, 0);
+        sc.createCircle(address(tok), uint256(type(uint128).max) / 3, 3, DUR, uint40(block.timestamp + 1), 0);
+    }
+
+    function test_Create_RevertsTokenNotAllowed() public {
+        address other = address(new MockStableLike());
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.TokenNotAllowed.selector, other));
+        sc.createCircle(other, C, 5, DUR, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_RevertsSizeTooSmall() public {
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), C, 2, DUR, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_RevertsSizeTooLarge() public {
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), C, 21, DUR, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_RevertsDurationTooShort() public {
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), C, 5, 1 days - 1, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_RevertsDurationTooLong() public {
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), C, 5, 90 days + 1, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_RevertsDeadlineNotInFuture() public {
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), C, 5, DUR, uint40(block.timestamp), 0);
+    }
+
+    function test_Create_RevertsDeadlineTooFar() public {
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), C, 5, DUR, uint40(block.timestamp + 30 days + 1), 0);
+    }
+
+    function test_Create_RevertsZeroContribution() public {
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), 0, 5, DUR, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_RevertsContributionOverflowBound() public {
+        uint256 tooBig = uint256(type(uint128).max) / 5 + 1;
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.createCircle(address(tok), tooBig, 5, DUR, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_RevertsWhenPaused() public {
+        vm.prank(owner);
+        sc.setPaused(true);
+        vm.expectRevert(StackyCircle.CreationPaused.selector);
+        sc.createCircle(address(tok), C, 5, DUR, uint40(block.timestamp + 1 days), 0);
+    }
+
+    function test_Create_DoesNotMoveFunds() public {
+        uint256 bal = tok.balanceOf(address(this));
+        _create(5);
+        assertEq(tok.balanceOf(address(sc)), 0);
+        assertEq(tok.balanceOf(address(this)), bal);
+    }
+
+    // ---------- views ----------
+
+    function test_Views_RevertCircleNotFound() public {
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.getCircle(1);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.getMembers(0);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.getSeat(1, u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.bondFor(7, 1);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.currentRound(1);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.getRound(1, 0);
+    }
+
+    function test_GetRound_RevertsInvalidRound() public {
+        uint256 id = _create(5);
+        vm.expectRevert(StackyCircle.InvalidRound.selector);
+        sc.getRound(id, 5);
+    }
+
+    function test_CurrentRound_BeforeStart() public {
+        uint256 id = _create(5);
+        (uint256 r, bool active) = sc.currentRound(id);
+        assertEq(r, 0);
+        assertFalse(active);
+    }
+
+    // ---------- pause ----------
+
+    function test_SetPaused_OwnerEmitsAndSets() public {
+        vm.expectEmit(false, false, false, true, address(sc));
+        emit StackyCircle.Paused(true);
+        vm.prank(owner);
+        sc.setPaused(true);
+        assertTrue(sc.paused());
+        vm.prank(owner);
+        sc.setPaused(false);
+        assertFalse(sc.paused());
+    }
+
+    function test_SetPaused_RevertsNonOwner() public {
+        vm.prank(u[0]);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, u[0]));
+        sc.setPaused(true);
+    }
+
+    // ---------- whitelist ----------
+
+    function test_SetTokenAllowed_OwnerEmitsAndSets() public {
+        address t = address(new MockStableLike());
+        vm.expectEmit(true, false, false, true, address(sc));
+        emit StackyCircle.TokenAllowed(t, true);
+        vm.prank(owner);
+        sc.setTokenAllowed(t, true);
+        assertTrue(sc.allowedToken(t));
+        vm.prank(owner);
+        sc.setTokenAllowed(t, false);
+        assertFalse(sc.allowedToken(t));
+    }
+
+    function test_SetTokenAllowed_RevertsNonOwner() public {
+        vm.prank(u[1]);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, u[1]));
+        sc.setTokenAllowed(address(tok), false);
+    }
+
+    function test_SetTokenAllowed_RevertsZeroAddress() public {
+        vm.prank(owner);
+        vm.expectRevert(StackyCircle.ZeroAddress.selector);
+        sc.setTokenAllowed(address(0), true);
+    }
+
+    function test_SetTokenAllowed_RevertsAllowingNoCode() public {
+        vm.prank(owner);
+        vm.expectRevert(StackyCircle.InvalidParameters.selector);
+        sc.setTokenAllowed(makeAddr("eoa"), true);
+    }
+
+    function test_SetTokenAllowed_DisallowingNoCodeIsFine() public {
+        address eoa = makeAddr("eoa");
+        vm.prank(owner);
+        sc.setTokenAllowed(eoa, false);
+        assertFalse(sc.allowedToken(eoa));
+    }
+
+    function test_Whitelist_RemovalBlocksNewCirclesOnly() public {
+        uint256 id = _create(5);
+        _join(id, 0);
+        vm.prank(owner);
+        sc.setTokenAllowed(address(tok), false);
+        // new circle blocked
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.TokenNotAllowed.selector, address(tok)));
+        sc.createCircle(address(tok), C, 5, DUR, uint40(block.timestamp + 1 days), 0);
+        // existing circle still joinable and fully playable
+        for (uint256 i = 1; i < 5; ++i) _join(id, i);
+        _play(id, 5, 0);
+        _withdrawAll(id);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    // ---------- ownership ----------
+
+    function test_RenounceOwnership_AlwaysReverts() public {
+        vm.prank(owner);
+        vm.expectRevert(StackyCircle.RenounceDisabled.selector);
+        sc.renounceOwnership();
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.RenounceDisabled.selector);
+        sc.renounceOwnership();
+        assertEq(sc.owner(), owner);
+    }
+
+    function test_Ownable2Step_TransferAndAccept() public {
+        address newOwner = makeAddr("newOwner");
+        vm.prank(owner);
+        sc.transferOwnership(newOwner);
+        assertEq(sc.owner(), owner);
+        assertEq(sc.pendingOwner(), newOwner);
+        vm.prank(newOwner);
+        sc.acceptOwnership();
+        assertEq(sc.owner(), newOwner);
+        // old owner lost power
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, owner));
+        sc.setPaused(true);
+        vm.prank(newOwner);
+        sc.setPaused(true);
+    }
+
+    function test_Ownable2Step_WrongAcceptorReverts() public {
+        address newOwner = makeAddr("newOwner");
+        vm.prank(owner);
+        sc.transferOwnership(newOwner);
+        vm.prank(u[0]);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, u[0]));
+        sc.acceptOwnership();
+    }
+
+    function test_Ownable2Step_NonOwnerCannotTransfer() public {
+        vm.prank(u[0]);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, u[0]));
+        sc.transferOwnership(u[0]);
+    }
+
+    function test_Ownable2Step_OwnerCanCancelByRetargeting() public {
+        vm.startPrank(owner);
+        sc.transferOwnership(u[0]);
+        sc.transferOwnership(address(0));
+        vm.stopPrank();
+        assertEq(sc.pendingOwner(), address(0));
+        vm.prank(u[0]);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, u[0]));
+        sc.acceptOwnership();
+    }
+}
+
+contract MockStableLike {
+    // minimal contract with code, used as a non-whitelisted token address
+    function balanceOf(address) external pure returns (uint256) {
+        return 0;
+    }
+}

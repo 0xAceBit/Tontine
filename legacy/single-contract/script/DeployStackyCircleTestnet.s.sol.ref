@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Script, console} from "forge-std/Script.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {MockAgentId} from "../mocks/MockAgentId.sol";
+import {MockStable} from "../mocks/MockStable.sol";
+import {MockRouter} from "../mocks/MockRouter.sol";
+
+/// @title Testnet deployment (BNB Smart Chain testnet, chain id 97) with MOCK contracts
+/// @notice TEST ONLY. Deploys a mock Agent ID, two mock 18-decimal stablecoins, a mock swap router and
+/// StackyCircle, then whitelists the mock tokens. The signer (keystore account passed on the command line)
+/// becomes the owner. Never use these mocks on mainnet.
+contract DeployStackyCircleTestnet is Script {
+    /// @notice Placeholder wrapped-native for the mock router (testnet only, not a real token).
+    address internal constant MOCK_WRAPPED_NATIVE = address(uint160(0xB0B0B));
+
+    /// @notice Deploys the full mock environment.
+    function run() external {
+        require(block.chainid == 97, "wrong chain: expected BNB Smart Chain testnet (97)");
+        vm.startBroadcast();
+        address deployer = msg.sender;
+        MockAgentId agent = new MockAgentId();
+        MockStable usdt = new MockStable();
+        MockStable usdc = new MockStable();
+        // 0.0016 native per 1 stablecoin, for the mock router's fixed rate.
+        MockRouter router = new MockRouter(MOCK_WRAPPED_NATIVE, 0.0016 ether);
+        StackyCircle circle = new StackyCircle(address(agent), deployer);
+        circle.setTokenAllowed(address(usdt), true);
+        circle.setTokenAllowed(address(usdc), true);
+        vm.stopBroadcast();
+        console.log("MockAgentId", address(agent));
+        console.log("MockUSDT", address(usdt));
+        console.log("MockUSDC", address(usdc));
+        console.log("MockRouter", address(router));
+        console.log("StackyCircle", address(circle));
+    }
+}

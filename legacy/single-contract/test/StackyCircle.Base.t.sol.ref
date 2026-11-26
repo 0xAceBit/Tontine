@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Test} from "forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {MockStable} from "../mocks/MockStable.sol";
+import {MockAgentId} from "../mocks/MockAgentId.sol";
+
+abstract contract StackyBase is Test {
+    StackyCircle internal sc;
+    MockAgentId internal ids;
+    MockStable internal tok;
+
+    address internal owner;
+    address internal outsider; // holds tokens but no Agent ID
+    address[] internal u; // 20 funded members, u[i] owns Agent ID AID + i
+
+    uint256 internal constant C = 100e18;
+    uint32 internal constant DUR = 7 days;
+    uint256 internal constant AID = 1000;
+
+    function setUp() public virtual {
+        owner = makeAddr("owner");
+        outsider = makeAddr("outsider");
+        ids = new MockAgentId();
+        sc = new StackyCircle(address(ids), owner);
+        tok = new MockStable();
+        vm.prank(owner);
+        sc.setTokenAllowed(address(tok), true);
+        for (uint256 i; i < 20; ++i) {
+            address a = makeAddr(string.concat("u", vm.toString(i)));
+            u.push(a);
+            ids.mint(a, AID + i);
+            tok.mint(a, 1_000_000e18);
+        }
+        tok.mint(outsider, 1_000_000e18);
+    }
+
+    // ---------- creation / join helpers ----------
+
+    function agentOf(uint256 i) internal pure returns (uint256) {
+        return AID + i;
+    }
+
+    function _create(uint8 size) internal returns (uint256) {
+        return _createWith(address(tok), C, size, bytes32(0));
+    }
+
+    function _createWith(address token, uint256 c, uint8 size, bytes32 inviteHash) internal returns (uint256) {
+        return sc.createCircle(token, c, size, DUR, uint40(block.timestamp + 1 days), inviteHash);
+    }
+
+    function _tokenOf(uint256 id) internal view returns (IERC20) {
+        return IERC20(sc.getCircle(id).token);
+    }
+
+    function _joinWith(uint256 id, uint256 i, bytes32 code) internal {
+        uint256 bond = sc.bondFor(id, agentOf(i));
+        vm.startPrank(u[i]);
+        _tokenOf(id).approve(address(sc), bond);
+        sc.join(id, agentOf(i), code, bond);
+        vm.stopPrank();
+    }
+
+    function _join(uint256 id, uint256 i) internal {
+        _joinWith(id, i, bytes32(0));
+    }
+
+    function _joinAll(uint256 id, uint256 n) internal {
+        for (uint256 i; i < n; ++i) _join(id, i);
+    }
+
+    function _contrib(uint256 id, uint256 i) internal {
+        vm.startPrank(u[i]);
+        _tokenOf(id).approve(address(sc), sc.getCircle(id).contribution);
+        sc.contribute(id);
+        vm.stopPrank();
+    }
+
+    function _contribAll(uint256 id, uint256 n) internal {
+        for (uint256 i; i < n; ++i) _contrib(id, i);
+    }
+
+    // ---------- time helpers ----------
+
+    function _start(uint256 id) internal view returns (uint256) {
+        return sc.getCircle(id).startTime;
+    }
+
+    function _warpRound(uint256 id, uint256 r) internal {
+        vm.warp(_start(id) + r * DUR);
+    }
+
+    function _warpEnd(uint256 id, uint256 r) internal {
+        vm.warp(_start(id) + (r + 1) * DUR);
+    }
+
+    // ---------- circle runners ----------
+
+    /// Plays every round. Member i skips round r when bit (i*n + r) of skipMask is set (n <= 16).
+    /// Each recipient claims at the scheduled end of its round (claim closes the round).
+    function _play(uint256 id, uint256 n, uint256 skipMask) internal {
+        address[] memory m = sc.getMembers(id);
+        for (uint256 r; r < n; ++r) {
+            _warpRound(id, r);
+            for (uint256 i; i < n; ++i) {
+                if ((skipMask >> (i * n + r)) & 1 == 0) _contribOf(id, m[i]);
+            }
+            _warpEnd(id, r);
+            vm.prank(m[r]);
+            sc.claim(id, r);
+        }
+    }
+
+    function _contribOf(uint256 id, address who) internal {
+        vm.startPrank(who);
+        _tokenOf(id).approve(address(sc), sc.getCircle(id).contribution);
+        sc.contribute(id);
+        vm.stopPrank();
+    }
+
+    function _withdrawAll(uint256 id) internal {
+        address[] memory m = sc.getMembers(id);
+        for (uint256 i; i < m.length; ++i) {
+            if (sc.getSeat(id, m[i]).bond == 0) continue;
+            vm.prank(m[i]);
+            sc.withdrawBond(id);
+        }
+    }
+
+    /// Creates, fills with u[0..n-1], plays cleanly, and withdraws all bonds.
+    function _cleanCircle(uint8 n) internal returns (uint256 id) {
+        id = _create(n);
+        _joinAll(id, n);
+        _play(id, n, 0);
+        _withdrawAll(id);
+    }
+
+    /// Gives u[0..n-1] `k` completed circles of size n.
+    function _earn(uint8 n, uint256 k) internal {
+        for (uint256 j; j < k; ++j) _cleanCircle(n);
+    }
+}

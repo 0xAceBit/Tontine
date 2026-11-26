@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Vm} from "forge-std/Vm.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+contract StackyCircleDefaultTest is StackyBase {
+    bytes32 internal constant REP_SIG = keccak256("ReputationUpdated(uint256,uint32,uint32)");
+    bytes32 internal constant DEF_SIG = keccak256("Defaulted(uint256,uint256,address,uint256)");
+
+    /// mask where member k skips every round of an n-circle
+    function _skipAll(uint256 n, uint256 k) internal pure returns (uint256 m) {
+        for (uint256 r; r < n; ++r) m |= uint256(1) << (k * n + r);
+    }
+
+    // ---------- undiscounted-bond member who skips everything must not profit ----------
+
+    function _runSkipper(uint256 k) internal {
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        uint256[5] memory pre;
+        for (uint256 i; i < 5; ++i) pre[i] = tok.balanceOf(u[i]) + 4 * C; // balance before joining
+        _play(id, 5, _skipAll(5, k));
+        // every other recipient receives a FULL pot; the skipper's own pot is short by exactly C
+        for (uint256 r; r < 5; ++r) {
+            assertEq(sc.getRound(id, r).pot, r == k ? 4 * C : 5 * C, "pot");
+        }
+        assertEq(sc.getSeat(id, u[k]).bond, 0, "bond fully used for the other 4 rounds");
+        vm.prank(u[k]);
+        vm.expectRevert(StackyCircle.NothingToWithdraw.selector);
+        sc.withdrawBond(id);
+        for (uint256 i; i < 5; ++i) {
+            if (i != k) {
+                vm.prank(u[i]);
+                sc.withdrawBond(id);
+            }
+        }
+        // skipper never profits: ends exactly where it started
+        assertLe(tok.balanceOf(u[k]), pre[k]);
+        assertEq(tok.balanceOf(u[k]), pre[k]);
+        for (uint256 i; i < 5; ++i) {
+            if (i != k) assertEq(tok.balanceOf(u[i]), pre[i], "honest members made whole");
+        }
+        assertEq(tok.balanceOf(address(sc)), 0, "no dust, no shortfall");
+    }
+
+    function test_Skipper_Slot0_NoProfit_NoOneShort() public {
+        _runSkipper(0);
+    }
+
+    function test_Skipper_Slot2_NoProfit_NoOneShort() public {
+        _runSkipper(2);
+    }
+
+    function test_Skipper_Slot4_NoProfit_NoOneShort() public {
+        _runSkipper(4);
+    }
+
+    function testFuzz_Skipper_AnySizeAnySlot_NoProfit(uint8 nSeed, uint8 kSeed, uint96 cSeed) public {
+        uint256 n = bound(nSeed, 3, 16);
+        uint256 k = bound(kSeed, 0, n - 1);
+        uint256 c = bound(cSeed, 1, 1e22);
+        uint256 id = _createWith(address(tok), c, uint8(n), bytes32(0));
+        _joinAll(id, n);
+        uint256 pre = tok.balanceOf(u[k]) + c * (n - 1);
+        _play(id, n, _skipAll(n, k));
+        for (uint256 r; r < n; ++r) {
+            assertEq(sc.getRound(id, r).pot, r == k ? (n - 1) * c : n * c);
+        }
+        _withdrawAll(id);
+        assertEq(tok.balanceOf(u[k]), pre);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    // ---------- default accounting and reputation ----------
+
+    function test_Default_RecordsReputationOncePerCircle() public {
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        vm.recordLogs();
+        _play(id, 5, _skipAll(5, 2));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 repForSkipper;
+        uint256 defaultedCount;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(sc) || logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == REP_SIG && uint256(logs[i].topics[1]) == agentOf(2)) {
+                repForSkipper++;
+                (uint32 comp, uint32 def) = abi.decode(logs[i].data, (uint32, uint32));
+                assertEq(comp, 0);
+                assertEq(def, 1);
+            }
+            if (logs[i].topics[0] == DEF_SIG && address(uint160(uint256(logs[i].topics[3]))) == u[2]) defaultedCount++;
+        }
+        assertEq(repForSkipper, 1, "reputation changed once per circle");
+        assertEq(defaultedCount, 5, "Defaulted emitted for every missed round");
+        (uint32 c, uint32 d) = sc.reputation(agentOf(2));
+        assertEq(c, 0);
+        assertEq(d, 1);
+        // other members completed cleanly
+        (c, d) = sc.reputation(agentOf(0));
+        assertEq(c, 1);
+        assertEq(d, 0);
+        assertTrue(sc.getSeat(id, u[2]).defaulted);
+        assertFalse(sc.getSeat(id, u[0]).defaulted);
+    }
+
+    function test_Default_ForcesFullBondAfterwardsEvenWithCompletions() public {
+        _earn(5, 1); // all five now at 75%
+        uint256 id = _create(5);
+        assertEq(sc.bondFor(id, agentOf(0)), 300e18);
+        _joinAll(id, 5);
+        // u0 skips only its own round (round 0)
+        _play(id, 5, uint256(1) << 0);
+        _withdrawAll(id);
+        (uint32 c0, uint32 d0) = sc.reputation(agentOf(0));
+        assertEq(c0, 1, "defaulter gets no completion for that circle");
+        assertEq(d0, 1);
+        uint256 nid = _create(5);
+        assertEq(sc.bondFor(nid, agentOf(0)), 4 * C, "defaults override discounts");
+        assertEq(sc.bondFor(nid, agentOf(1)), 200e18, "others keep earning discounts");
+    }
+
+    function test_Default_ForcedFullBondPersistsAcrossFurtherCleanCircles() public {
+        _earn(5, 1);
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        _play(id, 5, uint256(1) << 1); // u0 skips round 1 (not own)
+        _withdrawAll(id);
+        _earn(5, 3);
+        uint256 nid = _create(5);
+        assertEq(sc.bondFor(nid, agentOf(0)), 4 * C);
+        assertEq(sc.bondFor(nid, agentOf(1)), C); // 25% tier
+    }
+
+    function test_Default_TwoDefaultingCirclesCountTwice() public {
+        for (uint256 j; j < 2; ++j) {
+            uint256 id = _create(5);
+            _joinAll(id, 5);
+            _play(id, 5, _skipAll(5, 3));
+            _withdrawAll(id);
+        }
+        (, uint32 d) = sc.reputation(agentOf(3));
+        assertEq(d, 2);
+    }
+
+    function test_Default_OwnRoundMissDoesNotConsumeBond() public {
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        _warpRound(id, 2);
+        // recipient u2 skips their own round, others pay
+        _contrib(id, 0);
+        _contrib(id, 1);
+        _contrib(id, 3);
+        _contrib(id, 4);
+        // rounds 0,1 unpaid: close them first (everyone default there)
+        _warpEnd(id, 2);
+        // need sequential closing 0,1 first
+        sc.closeRound(id, 0);
+        sc.closeRound(id, 1);
+        vm.expectEmit(true, true, true, true, address(sc));
+        emit StackyCircle.Defaulted(id, 2, u[2], 0);
+        sc.closeRound(id, 2);
+        assertEq(sc.getRound(id, 2).pot, 4 * C);
+        assertEq(sc.getSeat(id, u[2]).bond, 4 * C - C - C, "only rounds 0 and 1 consumed bond");
+    }
+
+    function test_Default_OtherMemberCoveredFromBondEmitsCovered() public {
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        // round 0: u4 skips; recipient u0
+        for (uint256 i; i < 4; ++i) _contrib(id, i);
+        _warpEnd(id, 0);
+        vm.expectEmit(true, false, false, true, address(sc));
+        emit StackyCircle.ReputationUpdated(agentOf(4), 0, 1);
+        vm.expectEmit(true, true, true, true, address(sc));
+        emit StackyCircle.Defaulted(id, 0, u[4], C);
+        sc.closeRound(id, 0);
+        assertEq(sc.getRound(id, 0).pot, 5 * C);
+        assertEq(sc.getSeat(id, u[4]).bond, 3 * C);
+        // second miss by same member: Defaulted again but no second reputation write
+        _warpRound(id, 1);
+        for (uint256 i; i < 4; ++i) _contrib(id, i);
+        _warpEnd(id, 1);
+        sc.closeRound(id, 1);
+        (, uint32 d) = sc.reputation(agentOf(4));
+        assertEq(d, 1);
+        assertEq(sc.getSeat(id, u[4]).bond, 2 * C);
+    }
+
+    function test_Default_LateCatchUpClosureByAnyone() public {
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        vm.warp(_start(id) + 100 days); // all windows long gone, nobody paid
+        vm.startPrank(outsider);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.RoundOutOfOrder.selector, 0, 1));
+        sc.closeRound(id, 1);
+        for (uint256 r; r < 5; ++r) sc.closeRound(id, r);
+        vm.stopPrank();
+        assertEq(sc.getCircle(id).closedRounds, 5);
+        // everyone defaulted: no completions
+        for (uint256 i; i < 5; ++i) {
+            (uint32 c, uint32 d) = sc.reputation(agentOf(i));
+            assertEq(c, 0);
+            assertEq(d, 1);
+        }
+        // recipients can still claim, bonds withdrawable by those with remainder
+        uint256 sumPots;
+        for (uint256 r; r < 5; ++r) sumPots += sc.getRound(id, r).pot;
+        uint256 sumBonds;
+        for (uint256 i; i < 5; ++i) sumBonds += sc.getSeat(id, u[i]).bond;
+        assertEq(sumPots + sumBonds, 5 * 4 * C, "all bond value is conserved between pots and bonds");
+        assertEq(tok.balanceOf(address(sc)), 5 * 4 * C);
+    }
+
+    function test_Default_SmallCircleRecordsDefaultButNoCompletion() public {
+        uint256 id = _create(3);
+        _joinAll(id, 3);
+        _play(id, 3, _skipAll(3, 1));
+        _withdrawAll(id);
+        (uint32 c1, uint32 d1) = sc.reputation(agentOf(1));
+        assertEq(c1, 0);
+        assertEq(d1, 1);
+        (uint32 c0, uint32 d0) = sc.reputation(agentOf(0));
+        assertEq(c0, 0);
+        assertEq(d0, 0);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    // ---------- discounted-bond shortfall behaviour (documented design limitation) ----------
+
+    function test_Discounted_SkipperLeavesLaterPotsShort_AndProfits() public {
+        _earn(5, 3); // 25% tier: bond = C for size 5
+        uint256 id = _create(5);
+        assertEq(sc.bondFor(id, agentOf(4)), C);
+        _joinAll(id, 5);
+        uint256 pre = tok.balanceOf(u[4]) + C;
+        _play(id, 5, _skipAll(5, 4));
+        // round 0 fully covered by the skipper's whole bond; later pots are short by C
+        assertEq(sc.getRound(id, 0).pot, 5 * C);
+        assertEq(sc.getRound(id, 1).pot, 4 * C);
+        assertEq(sc.getRound(id, 2).pot, 4 * C);
+        assertEq(sc.getRound(id, 3).pot, 4 * C);
+        assertEq(sc.getRound(id, 4).pot, 4 * C);
+        assertEq(sc.getSeat(id, u[4]).bond, 0);
+        vm.prank(u[4]);
+        vm.expectRevert(StackyCircle.NothingToWithdraw.selector);
+        sc.withdrawBond(id);
+        // discounted skipper nets +3C (design limitation, honest members absorb it)
+        assertEq(tok.balanceOf(u[4]), pre + 3 * C);
+        _withdrawAll(id);
+        assertEq(tok.balanceOf(address(sc)), 0, "contract stays exactly solvent");
+        (, uint32 d) = sc.reputation(agentOf(4));
+        assertEq(d, 1);
+    }
+
+    function test_Discounted_AllSkip_ZeroPotClaimable_NoSolvencyBreak() public {
+        _earn(5, 3);
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        _play(id, 5, type(uint256).max); // everyone skips everything (bits >= 25 unused)
+        assertEq(sc.getRound(id, 0).pot, 4 * C);
+        assertEq(sc.getRound(id, 1).pot, C);
+        assertEq(sc.getRound(id, 2).pot, 0);
+        assertEq(sc.getRound(id, 3).pot, 0);
+        assertEq(sc.getRound(id, 4).pot, 0);
+        assertTrue(sc.getRound(id, 2).claimed, "zero pot claim marked claimed");
+        vm.prank(u[2]);
+        vm.expectRevert(StackyCircle.AlreadyClaimed.selector);
+        sc.claim(id, 2);
+        for (uint256 i; i < 5; ++i) {
+            assertEq(sc.getSeat(id, u[i]).bond, 0);
+            vm.prank(u[i]);
+            vm.expectRevert(StackyCircle.NothingToWithdraw.selector);
+            sc.withdrawBond(id);
+        }
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    function test_Claim_ZeroPotEmitsClaimedAndTransfersNothing() public {
+        _earn(5, 3);
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        // skip rounds 0..2 by everyone; others as needed: play only matters up to round 2
+        for (uint256 r; r < 2; ++r) {
+            _warpEnd(id, r);
+            vm.prank(u[r]);
+            sc.claim(id, r);
+        }
+        _warpEnd(id, 2);
+        uint256 before_ = tok.balanceOf(u[2]);
+        vm.expectEmit(true, true, true, true, address(sc));
+        emit StackyCircle.Claimed(id, 2, u[2], 0);
+        vm.prank(u[2]);
+        sc.claim(id, 2);
+        assertEq(tok.balanceOf(u[2]), before_);
+    }
+}

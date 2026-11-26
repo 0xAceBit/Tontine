@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+contract StackyCircleDiscountFuzzTest is StackyBase {
+    uint256 internal constant STEPS = 4;
+
+    function _bps(uint256 k) internal pure returns (uint256) {
+        return 10000 - 2500 * (k > 3 ? 3 : k);
+    }
+
+    /// Reference model of the three largest qualifying contributions (descending, 0 = empty).
+    function _modelInsert(uint256[3] memory t, uint256 c) internal pure returns (uint256[3] memory) {
+        if (c > t[2]) {
+            if (c > t[0]) {
+                t[2] = t[1];
+                t[1] = t[0];
+                t[0] = c;
+            } else if (c > t[1]) {
+                t[2] = t[1];
+                t[1] = c;
+            } else {
+                t[2] = c;
+            }
+        }
+        return t;
+    }
+
+    function _modelK(uint256[3] memory t, uint256 c) internal pure returns (uint256 k) {
+        for (uint256 i; i < 3; ++i) if (t[i] >= c) k++;
+    }
+
+    /// For arbitrary sequences of clean circles (sizes 3..7, contributions 1..1e20):
+    ///  - the on-chain top-3 equals the reference model (only size >= 5 qualifies);
+    ///  - the quote is exactly ceil(c*(n-1)*bps(k)/1e4), never below the tier floor
+    ///    c*(n-1)*bps(k)/1e4 and never above the undiscounted c*(n-1).
+    function testFuzz_BondNeverBelowTierAndNeverAboveFull(uint96[STEPS] memory cs, uint8[STEPS] memory ns, uint96 qSeed, uint8 qnSeed)
+        public
+    {
+        uint256[3] memory model;
+        for (uint256 j; j < STEPS; ++j) {
+            uint256 c = bound(cs[j], 1, 1e20);
+            uint8 n = uint8(bound(ns[j], 3, 7));
+            uint256 id = _createWith(address(tok), c, n, bytes32(0));
+            uint256 quoted = sc.bondFor(id, agentOf(0));
+            uint256 k = _modelK(model, c);
+            uint256 floor_ = c * (n - 1) * _bps(k) / 10000;
+            assertGe(quoted, floor_, "never below tier");
+            assertLe(quoted, c * (n - 1), "never above full bond");
+            assertEq(quoted, (c * (n - 1) * _bps(k) + 9999) / 10000, "exact tier quote");
+            _joinAll(id, n);
+            _play(id, n, 0);
+            _withdrawAll(id);
+            if (n >= 5) model = _modelInsert(model, c);
+            uint128[3] memory t = sc.topCleanContributions(agentOf(0), address(tok));
+            assertEq(t[0], model[0]);
+            assertEq(t[1], model[1]);
+            assertEq(t[2], model[2]);
+            assertTrue(t[0] >= t[1] && t[1] >= t[2], "sorted descending");
+        }
+        assertEq(tok.balanceOf(address(sc)), 0);
+
+        // a final arbitrary quote, including the largest permitted contribution for its size
+        uint256 qn = bound(qnSeed, 3, 20);
+        uint256 qc = bound(qSeed, 1, uint256(type(uint128).max) / qn);
+        uint256 qid = _createWith(address(tok), qc, uint8(qn), bytes32(0));
+        uint256 q = sc.bondFor(qid, agentOf(0));
+        uint256 kq = _modelK(model, qc);
+        assertGe(q, qc * (qn - 1) * _bps(kq) / 10000);
+        assertLe(q, qc * (qn - 1));
+        assertEq(q, (qc * (qn - 1) * _bps(kq) + 9999) / 10000);
+        // a never-seen Agent ID always pays the full bond
+        assertEq(sc.bondFor(qid, agentOf(19)), qc * (qn - 1));
+    }
+
+    /// After any lifetime default the bond is the full c*(n-1) for every contribution.
+    function testFuzz_DefaultForcesFullBond(uint96 histSeed, uint96 newSeed, uint8 nSeed, uint8 skipRound) public {
+        uint256 h = bound(histSeed, 1, 1e20);
+        for (uint256 j; j < 3; ++j) {
+            uint256 id = _createWith(address(tok), h, 5, bytes32(0));
+            _joinAll(id, 5);
+            _play(id, 5, 0);
+            _withdrawAll(id);
+        }
+        uint256 id2 = _createWith(address(tok), h, 5, bytes32(0));
+        _joinAll(id2, 5);
+        uint256 r = bound(skipRound, 0, 4);
+        _play(id2, 5, uint256(1) << r); // u0 skips round r
+        _withdrawAll(id2);
+        (, uint32 d) = sc.reputation(agentOf(0));
+        assertEq(d, 1);
+
+        uint256 n = bound(nSeed, 3, 20);
+        uint256 nc = bound(newSeed, 1, uint256(type(uint128).max) / n);
+        uint256 nid = _createWith(address(tok), nc, uint8(n), bytes32(0));
+        assertEq(sc.bondFor(nid, agentOf(0)), nc * (n - 1), "default => 100%");
+        assertEq(sc.bondFor(nid, agentOf(19)), nc * (n - 1));
+    }
+
+    /// Farming: three clean circles at c1 can never discount a circle with contribution > c1.
+    function testFuzz_FarmedSmallNeverDiscountsLarger(uint96 smallSeed, uint96 extra) public {
+        uint256 small = bound(smallSeed, 1, 1e19);
+        for (uint256 j; j < 3; ++j) {
+            uint256 id = _createWith(address(tok), small, 5, bytes32(0));
+            _joinAll(id, 5);
+            _play(id, 5, 0);
+            _withdrawAll(id);
+        }
+        uint256 big = small + bound(extra, 1, 1e19);
+        uint256 nid = _createWith(address(tok), big, 5, bytes32(0));
+        assertEq(sc.bondFor(nid, agentOf(0)), big * 4);
+    }
+}

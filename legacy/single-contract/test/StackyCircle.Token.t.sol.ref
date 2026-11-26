@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {MockQuirkToken} from "../test-helpers/MockQuirkToken.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+contract StackyCircleTokenTest is StackyBase {
+    MockQuirkToken internal qt;
+    uint256 internal id;
+    uint256 internal constant BOND = 4 * C;
+
+    function setUp() public override {
+        super.setUp();
+        qt = new MockQuirkToken();
+        vm.prank(owner);
+        sc.setTokenAllowed(address(qt), true);
+        for (uint256 i; i < 20; ++i) qt.mint(u[i], 1_000_000e18);
+        id = _createWith(address(qt), C, 5, bytes32(0));
+    }
+
+    // ---------- fee-on-transfer / non-standard allowance ----------
+
+    function test_Join_FeeOnTransferRevertsInexactTransfer() public {
+        qt.setFeeBps(100);
+        vm.startPrank(u[0]);
+        qt.approve(address(sc), BOND);
+        vm.expectRevert(StackyCircle.InexactTransfer.selector);
+        sc.join(id, agentOf(0), bytes32(0), BOND);
+        vm.stopPrank();
+        assertEq(sc.getSeat(id, u[0]).slotPlusOne, 0, "no seat recorded");
+        assertEq(qt.balanceOf(address(sc)), 0);
+    }
+
+    function test_Contribute_FeeOnTransferRevertsInexactTransfer() public {
+        _joinAll(id, 5);
+        qt.setFeeBps(1);
+        vm.startPrank(u[0]);
+        qt.approve(address(sc), C);
+        vm.expectRevert(StackyCircle.InexactTransfer.selector);
+        sc.contribute(id);
+        vm.stopPrank();
+        assertEq(sc.getRound(id, 0).paidBitmap, 0);
+        assertEq(sc.getRound(id, 0).pot, 0);
+    }
+
+    function test_Join_TokenThatDoesNotConsumeAllowanceReverts() public {
+        qt.setSkipAllowanceSpend(true);
+        vm.startPrank(u[0]);
+        qt.approve(address(sc), BOND);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, 0, BOND));
+        sc.join(id, agentOf(0), bytes32(0), BOND);
+        vm.stopPrank();
+    }
+
+    function test_Contribute_TokenThatDoesNotConsumeAllowanceReverts() public {
+        _joinAll(id, 5);
+        qt.setSkipAllowanceSpend(true);
+        vm.startPrank(u[0]);
+        qt.approve(address(sc), C);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, 0, C));
+        sc.contribute(id);
+        vm.stopPrank();
+    }
+
+    function test_AllowanceZeroAfterJoinAndContribute() public {
+        _join(id, 0);
+        assertEq(qt.allowance(u[0], address(sc)), 0);
+        _joinAll2(id);
+        _contrib(id, 0);
+        assertEq(qt.allowance(u[0], address(sc)), 0);
+    }
+
+    function _joinAll2(uint256 cid) internal {
+        for (uint256 i = 1; i < 5; ++i) _join(cid, i);
+    }
+
+    // ---------- reentrancy ----------
+
+    function test_Reentrancy_JoinPull_SwallowedAttemptFailsAndAccountingHolds() public {
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.join, (id, agentOf(1), bytes32(0), BOND)), 1, true, false);
+        _join(id, 0);
+        assertEq(qt.reAttempts(), 1);
+        assertFalse(qt.reLastOk());
+        assertEq(qt.reLastSel(), ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        assertEq(sc.getCircle(id).joined, 1);
+        assertEq(qt.balanceOf(address(sc)), BOND);
+        assertEq(sc.getSeat(id, u[0]).bond, BOND);
+    }
+
+    function test_Reentrancy_JoinPull_BubbledRevertRollsEverythingBack() public {
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.leave, (id)), 2, true, false);
+        vm.startPrank(u[0]);
+        qt.approve(address(sc), BOND);
+        vm.expectRevert();
+        sc.join(id, agentOf(0), bytes32(0), BOND);
+        vm.stopPrank();
+        assertEq(sc.getCircle(id).joined, 0);
+        assertEq(qt.balanceOf(address(sc)), 0);
+    }
+
+    function test_Reentrancy_ContributePull_Blocked() public {
+        _joinAll(id, 5);
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.contribute, (id)), 1, true, false);
+        _contrib(id, 0);
+        assertEq(qt.reAttempts(), 1);
+        assertFalse(qt.reLastOk());
+        assertEq(qt.reLastSel(), ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        assertEq(sc.getRound(id, 0).pot, C);
+        assertEq(sc.getRound(id, 0).paidBitmap, 1);
+    }
+
+    function test_Reentrancy_ClaimPush_DoubleClaimBlocked() public {
+        _joinAll(id, 5);
+        for (uint256 i; i < 5; ++i) _contrib(id, i);
+        _warpEnd(id, 0);
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.claim, (id, 0)), 1, false, true);
+        uint256 before_ = qt.balanceOf(u[0]);
+        vm.prank(u[0]);
+        sc.claim(id, 0);
+        assertEq(qt.reAttempts(), 1);
+        assertFalse(qt.reLastOk());
+        assertEq(qt.reLastSel(), ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        assertEq(qt.balanceOf(u[0]), before_ + 5 * C, "paid exactly once");
+        assertEq(qt.balanceOf(address(sc)), 5 * BOND);
+    }
+
+    function test_Reentrancy_ClaimPush_BubbledRevertLeavesPotClaimable() public {
+        _joinAll(id, 5);
+        for (uint256 i; i < 5; ++i) _contrib(id, i);
+        _warpEnd(id, 0);
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.withdrawBond, (id)), 2, false, true);
+        vm.prank(u[0]);
+        vm.expectRevert();
+        sc.claim(id, 0);
+        assertFalse(sc.getRound(id, 0).claimed);
+        qt.setReentry(address(sc), "", 0, false, false);
+        vm.prank(u[0]);
+        sc.claim(id, 0);
+        assertTrue(sc.getRound(id, 0).claimed);
+    }
+
+    function test_Reentrancy_WithdrawPush_Blocked() public {
+        _joinAll(id, 5);
+        _play(id, 5, 0);
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.withdrawBond, (id)), 1, false, true);
+        uint256 before_ = qt.balanceOf(u[0]);
+        vm.prank(u[0]);
+        sc.withdrawBond(id);
+        assertEq(qt.reLastSel(), ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        assertEq(qt.balanceOf(u[0]), before_ + BOND);
+    }
+
+    function test_Reentrancy_LeavePush_Blocked() public {
+        _join(id, 0);
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.leave, (id)), 1, false, true);
+        uint256 before_ = qt.balanceOf(u[0]);
+        vm.prank(u[0]);
+        sc.leave(id);
+        assertEq(qt.reAttempts(), 1);
+        assertEq(qt.reLastSel(), ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        assertEq(qt.balanceOf(u[0]), before_ + BOND);
+    }
+
+    function test_Reentrancy_HostileTokenFullCircleKeepsAccountingExact() public {
+        qt.setReentry(address(sc), abi.encodeCall(StackyCircle.closeRound, (id, 0)), 1, true, true);
+        _joinAll(id, 5);
+        _play(id, 5, 0);
+        _withdrawAll(id);
+        assertGt(qt.reAttempts(), 0);
+        assertFalse(qt.reLastOk());
+        assertEq(qt.balanceOf(address(sc)), 0);
+        for (uint256 r; r < 5; ++r) assertEq(sc.getRound(id, r).pot, 5 * C);
+        for (uint256 i; i < 5; ++i) assertEq(qt.balanceOf(u[i]), 1_000_000e18);
+    }
+}

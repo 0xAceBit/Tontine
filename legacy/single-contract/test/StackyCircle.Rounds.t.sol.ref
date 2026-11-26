@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+contract StackyCircleRoundsTest is StackyBase {
+    uint256 internal id;
+    uint256 internal constant POT = 5 * C;
+    uint256 internal constant BOND = 4 * C;
+
+    function setUp() public override {
+        super.setUp();
+        id = _create(5);
+        _joinAll(id, 5);
+    }
+
+    // ---------- happy path ----------
+
+    function test_FullCircle_HappyPath() public {
+        address[] memory m = sc.getMembers(id);
+        uint256[5] memory start;
+        for (uint256 i; i < 5; ++i) start[i] = tok.balanceOf(u[i]);
+        assertEq(tok.balanceOf(address(sc)), 5 * BOND);
+
+        for (uint256 r; r < 5; ++r) {
+            _warpRound(id, r);
+            (uint256 cr, bool active) = sc.currentRound(id);
+            assertEq(cr, r);
+            assertTrue(active);
+            for (uint256 i; i < 5; ++i) {
+                vm.startPrank(u[i]);
+                tok.approve(address(sc), C);
+                vm.expectEmit(true, true, true, false, address(sc));
+                emit StackyCircle.Contributed(id, r, u[i]);
+                sc.contribute(id);
+                vm.stopPrank();
+                assertEq(tok.allowance(u[i], address(sc)), 0, "allowance zero after contribute");
+            }
+            assertEq(sc.getRound(id, r).pot, POT);
+            assertEq(sc.getRound(id, r).paidBitmap, 31);
+            _warpEnd(id, r);
+            uint256 balBefore = tok.balanceOf(m[r]);
+            vm.expectEmit(true, true, true, true, address(sc));
+            emit StackyCircle.Claimed(id, r, m[r], POT);
+            vm.prank(m[r]);
+            sc.claim(id, r);
+            assertEq(tok.balanceOf(m[r]), balBefore + POT);
+            assertTrue(sc.getRound(id, r).closed);
+            assertTrue(sc.getRound(id, r).claimed);
+        }
+        assertEq(sc.getCircle(id).closedRounds, 5);
+        assertEq(tok.balanceOf(address(sc)), 5 * BOND);
+
+        for (uint256 i; i < 5; ++i) {
+            vm.expectEmit(true, true, false, true, address(sc));
+            emit StackyCircle.BondWithdrawn(id, u[i], BOND);
+            vm.prank(u[i]);
+            sc.withdrawBond(id);
+            // paid 5 contributions, received one pot of equal size, got bond back
+            assertEq(tok.balanceOf(u[i]), start[i] + BOND);
+        }
+        assertEq(tok.balanceOf(address(sc)), 0);
+        for (uint256 i; i < 5; ++i) {
+            (uint32 comp, uint32 def) = sc.reputation(agentOf(i));
+            assertEq(comp, 1);
+            assertEq(def, 0);
+        }
+    }
+
+    function test_Reputation_BondTiersOnSubsequentCircles() public {
+        _play(id, 5, 0);
+        _withdrawAll(id);
+        (uint32 c1,) = sc.reputation(agentOf(0));
+        assertEq(c1, 1);
+        // equal-contribution top-3 entries drive the tier: k entries >= C => 1 - 0.25k
+        uint128[3] memory top = sc.topCleanContributions(agentOf(0), address(tok));
+        assertEq(top[0], C);
+        assertEq(top[1], 0);
+        assertEq(top[2], 0);
+
+        uint256 id2 = _create(5);
+        assertEq(sc.bondFor(id2, agentOf(0)), 300e18);
+        _joinAll(id2, 5);
+        _play(id2, 5, 0);
+        _withdrawAll(id2);
+        top = sc.topCleanContributions(agentOf(0), address(tok));
+        assertEq(top[1], C);
+        assertEq(top[2], 0);
+
+        uint256 id3 = _create(5);
+        assertEq(sc.bondFor(id3, agentOf(0)), 200e18);
+        _joinAll(id3, 5);
+        _play(id3, 5, 0);
+        _withdrawAll(id3);
+
+        uint256 id4 = _create(5);
+        assertEq(sc.bondFor(id4, agentOf(0)), 100e18);
+        _joinAll(id4, 5);
+        _play(id4, 5, 0);
+        _withdrawAll(id4);
+
+        uint256 id5 = _create(5);
+        assertEq(sc.bondFor(id5, agentOf(0)), 100e18, "tier floors at 25% (top-3 cap)");
+        (uint32 c, uint32 d) = sc.reputation(agentOf(0));
+        assertEq(c, 4, "completed counter is informational only");
+        assertEq(d, 0);
+        top = sc.topCleanContributions(agentOf(0), address(tok));
+        assertEq(top[0], C);
+        assertEq(top[1], C);
+        assertEq(top[2], C);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    function test_Reputation_EventEmittedOnCompletion() public {
+        for (uint256 r; r < 4; ++r) {
+            _warpRound(id, r);
+            _contribAll(id, 5);
+            _warpEnd(id, r);
+            vm.prank(u[r]);
+            sc.claim(id, r);
+        }
+        _warpRound(id, 4);
+        _contribAll(id, 5);
+        _warpEnd(id, 4);
+        vm.expectEmit(true, false, false, true, address(sc));
+        emit StackyCircle.ReputationUpdated(agentOf(0), 1, 0);
+        vm.prank(u[4]);
+        sc.claim(id, 4);
+    }
+
+    function test_Reputation_SmallCirclesGiveNoCredit() public {
+        _cleanCircle(3);
+        _cleanCircle(4);
+        for (uint256 i; i < 4; ++i) {
+            (uint32 c, uint32 d) = sc.reputation(agentOf(i));
+            assertEq(c, 0);
+            assertEq(d, 0);
+        }
+        uint256 nid = _create(5);
+        assertEq(sc.bondFor(nid, agentOf(0)), 400e18);
+        uint128[3] memory top = sc.topCleanContributions(agentOf(0), address(tok));
+        assertEq(top[0], 0, "size < 5 leaves no top-3 entry");
+    }
+
+    // ---------- contribute ----------
+
+    function test_Contribute_RevertsNotMember() public {
+        vm.prank(outsider);
+        vm.expectRevert(StackyCircle.NotMember.selector);
+        sc.contribute(id);
+    }
+
+    function test_Contribute_RevertsCircleNotFound() public {
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.contribute(99);
+    }
+
+    function test_Contribute_RevertsBeforeStart() public {
+        uint256 nid = _create(5);
+        _join(nid, 0);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), C);
+        vm.expectRevert(StackyCircle.NoActiveRound.selector);
+        sc.contribute(nid);
+        vm.stopPrank();
+    }
+
+    function test_Contribute_RevertsAlreadyPaid() public {
+        _contrib(id, 0);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), C);
+        vm.expectRevert(StackyCircle.AlreadyPaid.selector);
+        sc.contribute(id);
+        vm.stopPrank();
+    }
+
+    function test_Contribute_RevertsAfterFinalWindow() public {
+        vm.warp(_start(id) + 5 * DUR);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), C);
+        vm.expectRevert(StackyCircle.NoActiveRound.selector);
+        sc.contribute(id);
+        vm.stopPrank();
+        (uint256 r, bool active) = sc.currentRound(id);
+        assertEq(r, 5);
+        assertFalse(active);
+    }
+
+    function test_Contribute_RevertsOversizedUnlimitedAndZeroAllowance() public {
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), C + 1);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, C, C + 1));
+        sc.contribute(id);
+        tok.approve(address(sc), type(uint256).max);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, C, type(uint256).max));
+        sc.contribute(id);
+        tok.approve(address(sc), 0);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, C, 0));
+        sc.contribute(id);
+        vm.stopPrank();
+        assertEq(sc.getRound(id, 0).paidBitmap, 0);
+    }
+
+    function test_Contribute_RevertsAfterEarlyClose_ReopensNextWindow() public {
+        _contribAll(id, 5);
+        sc.closeRound(id, 0);
+        (uint256 r, bool active) = sc.currentRound(id);
+        assertEq(r, 0);
+        assertFalse(active);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), C);
+        vm.expectRevert(StackyCircle.NoActiveRound.selector);
+        sc.contribute(id);
+        vm.stopPrank();
+        // next window opens on schedule, not earlier
+        _warpRound(id, 1);
+        (r, active) = sc.currentRound(id);
+        assertEq(r, 1);
+        assertTrue(active);
+        _contrib(id, 0);
+        assertEq(sc.getRound(id, 1).paidBitmap, 1);
+    }
+
+    function test_Contribute_AfterWindowGoesToNewRoundEvenIfPrevUnclosed() public {
+        _warpRound(id, 1); // round 0 unclosed, nobody paid
+        _contrib(id, 0);
+        assertEq(sc.getRound(id, 0).paidBitmap, 0);
+        assertEq(sc.getRound(id, 1).paidBitmap, 1);
+    }
+
+    // ---------- closeRound ----------
+
+    function test_Close_RevertsCircleNotFound() public {
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.closeRound(99, 0);
+    }
+
+    function test_Close_RevertsInvalidRound() public {
+        vm.expectRevert(StackyCircle.InvalidRound.selector);
+        sc.closeRound(id, 5);
+    }
+
+    function test_Close_RevertsOutOfOrder() public {
+        vm.warp(_start(id) + 3 * DUR);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.RoundOutOfOrder.selector, 0, 2));
+        sc.closeRound(id, 2);
+        sc.closeRound(id, 0);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.RoundOutOfOrder.selector, 1, 2));
+        sc.closeRound(id, 2);
+        sc.closeRound(id, 1);
+        sc.closeRound(id, 2);
+        assertEq(sc.getCircle(id).closedRounds, 3);
+    }
+
+    function test_Close_RevertsRoundNotOverMidWindowWithMissingPayment() public {
+        _contrib(id, 0);
+        vm.warp(_start(id) + DUR - 1);
+        vm.expectRevert(StackyCircle.RoundNotOver.selector);
+        sc.closeRound(id, 0);
+    }
+
+    function test_Close_RevertsRoundNotOverBeforeStartOfUnstartedCircle() public {
+        uint256 nid = _create(5);
+        vm.expectRevert(StackyCircle.RoundNotOver.selector);
+        sc.closeRound(nid, 0);
+    }
+
+    function test_Close_EarlyWhenAllPaid_ByAnyone_EmitsRoundClosed() public {
+        _contribAll(id, 5);
+        vm.expectEmit(true, true, false, true, address(sc));
+        emit StackyCircle.RoundClosed(id, 0, POT);
+        vm.prank(outsider);
+        sc.closeRound(id, 0);
+        assertTrue(sc.getRound(id, 0).closed);
+        assertEq(sc.getCircle(id).closedRounds, 1);
+        assertEq(tok.balanceOf(address(sc)), 5 * BOND + POT, "closing moves no tokens");
+    }
+
+    function test_Close_EarlyDoesNotAdvanceNextWindow() public {
+        _contribAll(id, 5);
+        sc.closeRound(id, 0);
+        // round 1 is not closable early even though round 0 is closed (window not started)
+        vm.expectRevert(StackyCircle.RoundNotOver.selector);
+        sc.closeRound(id, 1);
+    }
+
+    function test_Close_RevertsAlreadyClosed() public {
+        _contribAll(id, 5);
+        sc.closeRound(id, 0);
+        vm.expectRevert(StackyCircle.RoundAlreadyClosed.selector);
+        sc.closeRound(id, 0);
+    }
+
+    function test_Close_AfterEndEvenIfUnpaid_EmitsDefaultedForEachMissing() public {
+        _contrib(id, 0);
+        _warpEnd(id, 0);
+        // round 0: u1..u4 missed, recipient is u0 who paid
+        for (uint256 i = 1; i < 5; ++i) {
+            vm.expectEmit(true, true, true, true, address(sc));
+            emit StackyCircle.Defaulted(id, 0, u[i], C);
+        }
+        vm.expectEmit(true, true, false, true, address(sc));
+        emit StackyCircle.RoundClosed(id, 0, C + 4 * C);
+        sc.closeRound(id, 0);
+        assertEq(sc.getRound(id, 0).pot, 5 * C);
+        for (uint256 i = 1; i < 5; ++i) assertEq(sc.getSeat(id, u[i]).bond, BOND - C);
+        assertEq(sc.getSeat(id, u[0]).bond, BOND);
+    }
+
+    // ---------- claim ----------
+
+    function test_Claim_RevertsInvalidRound() public {
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.InvalidRound.selector);
+        sc.claim(id, 5);
+    }
+
+    function test_Claim_RevertsCircleNotFound() public {
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.claim(99, 0);
+    }
+
+    function test_Claim_RevertsBeforeScheduledEnd_EvenIfClosedEarly() public {
+        _contribAll(id, 5);
+        sc.closeRound(id, 0);
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.RoundNotOver.selector);
+        sc.claim(id, 0);
+        vm.warp(_start(id) + DUR - 1);
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.RoundNotOver.selector);
+        sc.claim(id, 0);
+        _warpEnd(id, 0);
+        vm.prank(u[0]);
+        sc.claim(id, 0);
+    }
+
+    function test_Claim_RevertsBeforeStart() public {
+        uint256 nid = _create(5);
+        _join(nid, 0);
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.RoundNotOver.selector);
+        sc.claim(nid, 0);
+    }
+
+    function test_Claim_RevertsNotRecipient() public {
+        _contribAll(id, 5);
+        _warpEnd(id, 0);
+        vm.prank(u[1]);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.NotRecipient.selector, id, 0, u[1], u[0]));
+        sc.claim(id, 0);
+        vm.prank(outsider);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.NotRecipient.selector, id, 0, outsider, u[0]));
+        sc.claim(id, 0);
+    }
+
+    function test_Claim_RevertsAlreadyClaimed() public {
+        _contribAll(id, 5);
+        _warpEnd(id, 0);
+        vm.startPrank(u[0]);
+        sc.claim(id, 0);
+        vm.expectRevert(StackyCircle.AlreadyClaimed.selector);
+        sc.claim(id, 0);
+        vm.stopPrank();
+    }
+
+    function test_Claim_RevertsOutOfOrderWhenEarlierRoundsOpen() public {
+        vm.warp(_start(id) + 3 * DUR);
+        vm.prank(u[2]);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.RoundOutOfOrder.selector, 0, 2));
+        sc.claim(id, 2);
+    }
+
+    function test_Claim_CanClaimAlreadyClosedRoundLater() public {
+        _contribAll(id, 5);
+        _warpEnd(id, 0);
+        sc.closeRound(id, 0);
+        vm.prank(u[0]);
+        sc.claim(id, 0);
+        assertEq(tok.balanceOf(u[0]), 1_000_000e18 - BOND - C + POT);
+    }
+
+    // ---------- withdrawBond ----------
+
+    function test_Withdraw_RevertsNotMember() public {
+        vm.prank(outsider);
+        vm.expectRevert(StackyCircle.NotMember.selector);
+        sc.withdrawBond(id);
+    }
+
+    function test_Withdraw_RevertsCircleNotFound() public {
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.withdrawBond(99);
+    }
+
+    function test_Withdraw_RevertsCircleNotFinished() public {
+        _contribAll(id, 5);
+        _warpEnd(id, 0);
+        vm.prank(u[0]);
+        sc.claim(id, 0);
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFinished.selector);
+        sc.withdrawBond(id);
+    }
+
+    function test_Withdraw_RevertsBondAlreadyWithdrawn() public {
+        _play(id, 5, 0);
+        vm.startPrank(u[0]);
+        sc.withdrawBond(id);
+        vm.expectRevert(StackyCircle.BondAlreadyWithdrawn.selector);
+        sc.withdrawBond(id);
+        vm.stopPrank();
+        assertTrue(sc.getSeat(id, u[0]).bondWithdrawn);
+        assertEq(sc.getSeat(id, u[0]).bond, 0);
+    }
+
+    function test_Withdraw_DoesNotNeedOtherClaims() public {
+        // close all rounds without any claim, bond withdrawal still works
+        for (uint256 r; r < 5; ++r) {
+            _warpRound(id, r);
+            _contribAll(id, 5);
+            _warpEnd(id, r);
+            sc.closeRound(id, r);
+        }
+        vm.prank(u[3]);
+        sc.withdrawBond(id);
+        assertEq(tok.balanceOf(address(sc)), 4 * BOND + 5 * POT);
+    }
+
+    // ---------- pause ----------
+
+    function test_Pause_OnlyBlocksCreateAndJoin_ExitsStillWork() public {
+        uint256 nid = _create(5); // unstarted circle for leave
+        _join(nid, 10);
+        vm.prank(owner);
+        sc.setPaused(true);
+
+        // leave works
+        vm.prank(u[10]);
+        sc.leave(nid);
+        // contribute / closeRound / claim / withdrawBond work
+        for (uint256 r; r < 5; ++r) {
+            _warpRound(id, r);
+            _contribAll(id, 5);
+            if (r == 0) {
+                sc.closeRound(id, 0);
+                _warpEnd(id, 0);
+            } else {
+                _warpEnd(id, r);
+            }
+            vm.prank(u[r]);
+            sc.claim(id, r);
+        }
+        vm.prank(u[0]);
+        sc.withdrawBond(id);
+        assertEq(sc.getSeat(id, u[0]).bond, 0);
+        // blocked
+        vm.expectRevert(StackyCircle.CreationPaused.selector);
+        sc.createCircle(address(tok), C, 5, DUR, uint40(block.timestamp + 1 days), 0);
+    }
+
+    // ---------- owner can never move funds ----------
+
+    function test_Owner_CannotMoveFunds() public {
+        _contribAll(id, 5);
+        _warpEnd(id, 0);
+        uint256 bal = tok.balanceOf(address(sc));
+        vm.startPrank(owner);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.NotRecipient.selector, id, 0, owner, u[0]));
+        sc.claim(id, 0);
+        vm.expectRevert(StackyCircle.NotMember.selector);
+        sc.withdrawBond(id);
+        vm.expectRevert(StackyCircle.EnrollmentClosed.selector); // started circle: leave closed for everyone
+        sc.leave(id);
+        // privileged calls do not touch balances
+        sc.setPaused(true);
+        sc.setTokenAllowed(address(tok), false);
+        vm.stopPrank();
+        assertEq(tok.balanceOf(address(sc)), bal);
+        assertEq(tok.balanceOf(owner), 0);
+        // ownership succession does not either
+        vm.prank(owner);
+        sc.transferOwnership(u[7]);
+        vm.prank(u[7]);
+        sc.acceptOwnership();
+        vm.prank(u[7]);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.NotRecipient.selector, id, 0, u[7], u[0]));
+        sc.claim(id, 0);
+        assertEq(tok.balanceOf(address(sc)), bal);
+    }
+
+    // ---------- reputation keyed by Agent ID, not wallet ----------
+
+    function test_Claim_OnlyRecipientCanClaimEvenAfterOthersFinished() public {
+        _play(id, 5, 0);
+        // everyone is done; a random member cannot re-claim another's round
+        vm.prank(u[1]);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.NotRecipient.selector, id, 2, u[1], u[2]));
+        sc.claim(id, 2);
+    }
+}

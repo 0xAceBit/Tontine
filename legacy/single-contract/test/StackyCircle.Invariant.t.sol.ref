@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Test} from "forge-std/Test.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {MockStable} from "../mocks/MockStable.sol";
+import {MockAgentId} from "../mocks/MockAgentId.sol";
+
+/// Drives bounded random actions; every call is wrapped so the fuzzer explores state, not reverts.
+contract StackyHandler is Test {
+    StackyCircle public sc;
+    MockStable public tok;
+    address[] public actors;
+    uint256[] public circleIds;
+    uint256 public ghostClaims;
+    uint256 public ghostWithdrawals;
+
+    constructor(StackyCircle sc_, MockStable tok_, address[] memory actors_) {
+        sc = sc_;
+        tok = tok_;
+        actors = actors_;
+    }
+
+    function circleCount() external view returns (uint256) {
+        return circleIds.length;
+    }
+
+    function _circle(uint256 seed) internal view returns (bool ok, uint256 id) {
+        if (circleIds.length == 0) return (false, 0);
+        return (true, circleIds[seed % circleIds.length]);
+    }
+
+    function _actor(uint256 seed) internal view returns (address a, uint256 idx) {
+        idx = seed % actors.length;
+        a = actors[idx];
+    }
+
+    function create(uint256 sizeSeed, uint256 cSeed) external {
+        if (circleIds.length >= 3) return;
+        uint8 size = uint8(bound(sizeSeed, 3, 6));
+        uint256 c = bound(cSeed, 1, 1e21);
+        try sc.createCircle(address(tok), c, size, 1 days, uint40(block.timestamp + 2 days), bytes32(0)) returns (uint256 id) {
+            circleIds.push(id);
+        } catch {}
+    }
+
+    function join(uint256 cSeed, uint256 aSeed) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        (address a, uint256 idx) = _actor(aSeed);
+        uint256 agent = 5000 + idx;
+        uint256 bond = sc.bondFor(id, agent);
+        vm.startPrank(a);
+        tok.approve(address(sc), bond);
+        try sc.join(id, agent, bytes32(0), bond) {} catch {}
+        tok.approve(address(sc), 0);
+        vm.stopPrank();
+    }
+
+    function leave(uint256 cSeed, uint256 aSeed) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        (address a,) = _actor(aSeed);
+        vm.prank(a);
+        try sc.leave(id) {} catch {}
+    }
+
+    function contribute(uint256 cSeed, uint256 aSeed) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        (address a,) = _actor(aSeed);
+        uint256 c = sc.getCircle(id).contribution;
+        vm.startPrank(a);
+        tok.approve(address(sc), c);
+        try sc.contribute(id) {} catch {}
+        tok.approve(address(sc), 0);
+        vm.stopPrank();
+    }
+
+    function close(uint256 cSeed, uint256 rSeed) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        // bias toward the next closable round so progress is made
+        uint256 r = sc.getCircle(id).closedRounds;
+        if (rSeed % 4 == 0) r = bound(rSeed, 0, sc.getCircle(id).size - 1);
+        try sc.closeRound(id, r) {} catch {}
+    }
+
+    function claim(uint256 cSeed, uint256 rSeed) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        address[] memory m = sc.getMembers(id);
+        if (m.length == 0) return;
+        uint256 r = rSeed % m.length;
+        vm.prank(m[r]);
+        try sc.claim(id, r) {
+            ghostClaims++;
+        } catch {}
+    }
+
+    function withdraw(uint256 cSeed, uint256 aSeed) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        (address a,) = _actor(aSeed);
+        vm.prank(a);
+        try sc.withdrawBond(id) {
+            ghostWithdrawals++;
+        } catch {}
+    }
+
+    /// Macro: try to seat every actor (in order) until the circle is full.
+    function fillCircle(uint256 cSeed) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        for (uint256 idx; idx < actors.length; ++idx) {
+            uint256 agent = 5000 + idx;
+            uint256 bond = sc.bondFor(id, agent);
+            vm.startPrank(actors[idx]);
+            tok.approve(address(sc), bond);
+            try sc.join(id, agent, bytes32(0), bond) {} catch {}
+            tok.approve(address(sc), 0);
+            vm.stopPrank();
+        }
+    }
+
+    /// Macro: every actor tries to pay the current round; a pseudo-random subset skips.
+    function payRound(uint256 cSeed, uint256 skipMask) external {
+        (bool ok, uint256 id) = _circle(cSeed);
+        if (!ok) return;
+        uint256 c = sc.getCircle(id).contribution;
+        for (uint256 idx; idx < actors.length; ++idx) {
+            if ((skipMask >> idx) & 1 == 1) continue;
+            vm.startPrank(actors[idx]);
+            tok.approve(address(sc), c);
+            try sc.contribute(id) {} catch {}
+            tok.approve(address(sc), 0);
+            vm.stopPrank();
+        }
+    }
+
+    function advanceTime(uint256 s) external {
+        vm.warp(block.timestamp + bound(s, 0, 1 days));
+    }
+}
+
+contract StackyCircleInvariantTest is Test {
+    StackyCircle internal sc;
+    MockStable internal tok;
+    MockAgentId internal ids;
+    StackyHandler internal handler;
+
+    function setUp() public {
+        address owner = makeAddr("owner");
+        ids = new MockAgentId();
+        sc = new StackyCircle(address(ids), owner);
+        tok = new MockStable();
+        vm.prank(owner);
+        sc.setTokenAllowed(address(tok), true);
+        address[] memory actors = new address[](6);
+        for (uint256 i; i < 6; ++i) {
+            actors[i] = makeAddr(string.concat("actor", vm.toString(i)));
+            ids.mint(actors[i], 5000 + i);
+            tok.mint(actors[i], 1e30);
+        }
+        handler = new StackyHandler(sc, tok, actors);
+        targetContract(address(handler));
+    }
+
+    /// Sum of every remaining bond plus every unclaimed pot (open or closed rounds).
+    function _liabilities() internal view returns (uint256 total) {
+        uint256 n = handler.circleCount();
+        for (uint256 k; k < n; ++k) {
+            uint256 id = handler.circleIds(k);
+            StackyCircle.Circle memory c = sc.getCircle(id);
+            address[] memory m = sc.getMembers(id);
+            for (uint256 i; i < m.length; ++i) total += sc.getSeat(id, m[i]).bond;
+            if (c.startTime == 0) continue;
+            for (uint256 r; r < c.size; ++r) {
+                StackyCircle.Round memory rd = sc.getRound(id, r);
+                if (!rd.claimed) total += rd.pot;
+            }
+        }
+    }
+
+    /// forge-config: default.invariant.runs = 128
+    /// forge-config: default.invariant.depth = 200
+    function invariant_BalanceCoversBondsAndUnclaimedPots() public view {
+        assertGe(tok.balanceOf(address(sc)), _liabilities());
+    }
+
+    /// forge-config: default.invariant.runs = 128
+    /// forge-config: default.invariant.depth = 200
+    function invariant_BalanceExactlyEqualsLiabilities() public view {
+        // no donations in the handler, so solvency should be exact: nothing is stranded
+        assertEq(tok.balanceOf(address(sc)), _liabilities());
+    }
+
+    /// Every Agent ID's top-3 list stays sorted descending (zeros only at the tail).
+    /// forge-config: default.invariant.runs = 128
+    /// forge-config: default.invariant.depth = 200
+    function invariant_TopCleanSortedDescending() public view {
+        for (uint256 i; i < 6; ++i) {
+            uint128[3] memory t = sc.topCleanContributions(5000 + i, address(tok));
+            assertTrue(t[0] >= t[1] && t[1] >= t[2], "top-3 unsorted");
+        }
+    }
+
+    /// Quotes never exceed the undiscounted bond c*(n-1), are never zero for a nonzero
+    /// contribution, never fall below 25% of it, and equal it for any Agent ID with a default.
+    /// forge-config: default.invariant.runs = 128
+    /// forge-config: default.invariant.depth = 200
+    function invariant_QuotesBoundedAndDefaultsPayFull() public view {
+        uint256 n = handler.circleCount();
+        for (uint256 k; k < n; ++k) {
+            uint256 id = handler.circleIds(k);
+            StackyCircle.Circle memory c = sc.getCircle(id);
+            uint256 full = uint256(c.contribution) * (c.size - 1);
+            for (uint256 i; i < 6; ++i) {
+                uint256 q = sc.bondFor(id, 5000 + i);
+                assertLe(q, full, "quote above full bond");
+                assertGe(q * 4, full, "quote below 25% floor");
+                (, uint32 d) = sc.reputation(5000 + i);
+                if (d > 0) assertEq(q, full, "defaulted agent must pay 100%");
+            }
+        }
+    }
+}

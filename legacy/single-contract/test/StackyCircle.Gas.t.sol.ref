@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {console2} from "forge-std/Test.sol";
+import {StackyCircle} from "../StackyCircle.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+/// Informational gas probes at the maximum size (20). Asserts only that the worst-case calls fit a block.
+contract StackyCircleGasTest is StackyBase {
+    uint256 internal constant BLOCK_GAS = 30_000_000;
+
+    function test_Gas_CloseRound_Size20_AllPaid_LastRoundWithCompletion() public {
+        uint256 id = _create(20);
+        _joinAll(id, 20);
+        for (uint256 r; r < 19; ++r) {
+            _warpRound(id, r);
+            _contribAll(id, 20);
+            sc.closeRound(id, r);
+        }
+        _warpRound(id, 19);
+        _contribAll(id, 20);
+        vm.cool(address(sc)); // mimic a fresh transaction: storage slots cold again
+        uint256 g = gasleft();
+        sc.closeRound(id, 19); // closes final round and credits 20 reputations
+        uint256 used = g - gasleft();
+        console2.log("closeRound size20 final round (20 completions) gas", used);
+        assertLt(used, BLOCK_GAS);
+        (uint32 c,) = sc.reputation(agentOf(19));
+        assertEq(c, 1);
+    }
+
+    /// Worst-case crediting: all 20 members already hold a full top-3 of smaller entries, so the
+    /// final close shifts and rewrites all three slots for each of the 20 Agent IDs.
+    function test_Gas_CloseRound_Size20_FinalRound_FullTop3Shift() public {
+        for (uint256 j; j < 3; ++j) _cleanCircle20(C / 10);
+        uint256 id = _create(20); // contribution C > every existing entry
+        _joinAll(id, 20);
+        for (uint256 r; r < 19; ++r) {
+            _warpRound(id, r);
+            _contribAll(id, 20);
+            sc.closeRound(id, r);
+        }
+        _warpRound(id, 19);
+        _contribAll(id, 20);
+        vm.cool(address(sc)); // mimic a fresh transaction: storage slots cold again
+        uint256 g = gasleft();
+        sc.closeRound(id, 19);
+        uint256 used = g - gasleft();
+        console2.log("closeRound size20 final round, full top-3 shift (cold) gas", used);
+        assertLt(used, BLOCK_GAS);
+        uint128[3] memory t = sc.topCleanContributions(agentOf(19), address(tok));
+        assertEq(t[0], C);
+        assertEq(t[1], C / 10);
+        assertEq(t[2], C / 10);
+    }
+
+    function _cleanCircle20(uint256 c) internal {
+        uint256 id = _createWith(address(tok), c, 20, bytes32(0));
+        _joinAll(id, 20);
+        _play(id, 20, 0);
+        _withdrawAll(id);
+    }
+
+    function test_Gas_CloseRound_Size20_AllDefault() public {
+        uint256 id = _create(20);
+        _joinAll(id, 20);
+        _warpEnd(id, 0);
+        uint256 g = gasleft();
+        sc.closeRound(id, 0); // 20 defaults, 19 bond deductions, 20 reputation writes (first default)
+        uint256 used = g - gasleft();
+        console2.log("closeRound size20 round0 all default gas", used);
+        assertLt(used, BLOCK_GAS);
+    }
+
+    function test_Gas_CloseRound_Size20_FinalRoundAllDefault_Worst() public {
+        uint256 id = _create(20);
+        _joinAll(id, 20);
+        vm.warp(_start(id) + 100 * DUR);
+        for (uint256 r; r < 19; ++r) sc.closeRound(id, r);
+        uint256 g = gasleft();
+        sc.closeRound(id, 19);
+        uint256 used = g - gasleft();
+        console2.log("closeRound size20 final round, defaults already recorded gas", used);
+        assertLt(used, BLOCK_GAS);
+    }
+}

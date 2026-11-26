@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {StackyCircle} from "../StackyCircle.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+contract StackyCircleJoinTest is StackyBase {
+    uint256 internal id;
+    uint256 internal bond; // fresh-reputation bond for size 5
+
+    function setUp() public override {
+        super.setUp();
+        id = _create(5);
+        bond = C * 4;
+    }
+
+    function _joinRaw(address who, uint256 agent, bytes32 code, uint256 expected) internal {
+        vm.prank(who);
+        sc.join(id, agent, code, expected);
+    }
+
+    // ---------- happy path / events ----------
+
+    function test_Join_PullsBondRecordsSeatAndEmits() public {
+        assertEq(sc.bondFor(id, agentOf(0)), bond);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond);
+        vm.expectEmit(true, true, false, true, address(sc));
+        emit StackyCircle.Joined(id, u[0], agentOf(0), bond);
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+
+        StackyCircle.Seat memory s = sc.getSeat(id, u[0]);
+        assertEq(s.bond, bond);
+        assertEq(s.slotPlusOne, 1);
+        assertEq(s.agentId, agentOf(0));
+        assertFalse(s.defaulted);
+        assertFalse(s.bondWithdrawn);
+        assertEq(tok.balanceOf(address(sc)), bond);
+        assertEq(tok.balanceOf(u[0]), 1_000_000e18 - bond);
+        assertEq(tok.allowance(u[0], address(sc)), 0, "allowance must be zero after join");
+        assertEq(sc.getCircle(id).joined, 1);
+        assertEq(sc.getMembers(id)[0], u[0]);
+    }
+
+    function test_Join_LastSeatStartsCircleAndEmitsStarted() public {
+        for (uint256 i; i < 4; ++i) _join(id, i);
+        assertEq(sc.getCircle(id).startTime, 0);
+        vm.startPrank(u[4]);
+        tok.approve(address(sc), bond);
+        vm.expectEmit(true, true, false, true, address(sc));
+        emit StackyCircle.Joined(id, u[4], agentOf(4), bond);
+        vm.expectEmit(true, false, false, true, address(sc));
+        emit StackyCircle.Started(id, uint40(block.timestamp));
+        sc.join(id, agentOf(4), bytes32(0), bond);
+        vm.stopPrank();
+        assertEq(sc.getCircle(id).startTime, block.timestamp);
+        (uint256 r, bool active) = sc.currentRound(id);
+        assertEq(r, 0);
+        assertTrue(active);
+    }
+
+    function test_Join_AtDeadlineStillAllowed() public {
+        vm.warp(sc.getCircle(id).joinDeadline);
+        _join(id, 0);
+        assertEq(sc.getSeat(id, u[0]).slotPlusOne, 1);
+    }
+
+    // ---------- reverts ----------
+
+    function test_Join_RevertsCircleNotFound() public {
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.join(99, agentOf(0), bytes32(0), bond);
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.join(0, agentOf(0), bytes32(0), bond);
+    }
+
+    function test_Join_RevertsAfterDeadline() public {
+        vm.warp(uint256(sc.getCircle(id).joinDeadline) + 1);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.EnrollmentClosed.selector);
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsWhenFull() public {
+        _joinAll(id, 5);
+        vm.startPrank(u[5]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.EnrollmentClosed.selector);
+        sc.join(id, agentOf(5), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsWhenPaused() public {
+        vm.prank(owner);
+        sc.setPaused(true);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.CreationPaused.selector);
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsSeatTakenWallet() public {
+        _join(id, 0);
+        // same wallet, a second Agent ID it owns
+        ids.mint(u[0], 7777);
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.SeatTaken.selector);
+        sc.join(id, 7777, bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsSeatTakenAgentId() public {
+        _join(id, 0);
+        // another wallet supplies an already-seated Agent ID
+        vm.startPrank(u[1]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.SeatTaken.selector);
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsNoAgentId() public {
+        vm.startPrank(outsider);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.NoAgentId.selector);
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsCallerNotOwnerOfSuppliedId() public {
+        vm.startPrank(u[1]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.NotAgentIdOwner.selector);
+        sc.join(id, agentOf(0), bytes32(0), bond); // owned by u[0]
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsNonexistentAgentId() public {
+        vm.startPrank(u[1]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.NotAgentIdOwner.selector);
+        sc.join(id, 424242, bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsBondMismatch() public {
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.BondMismatch.selector, bond - 1, bond));
+        sc.join(id, agentOf(0), bytes32(0), bond - 1);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.BondMismatch.selector, bond + 1, bond));
+        sc.join(id, agentOf(0), bytes32(0), bond + 1);
+        vm.stopPrank();
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    function test_Join_BondMismatchRevertsBeforeAnyPull() public {
+        // zero allowance: BondMismatch (not AllowanceNotExact) proves quote check precedes pull
+        vm.prank(u[0]);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.BondMismatch.selector, 1, bond));
+        sc.join(id, agentOf(0), bytes32(0), 1);
+    }
+
+    // ---------- exact allowance ----------
+
+    function test_Join_RevertsOversizedAllowance() public {
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond + 1);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, bond, bond + 1));
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsUnlimitedAllowance() public {
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), type(uint256).max);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, bond, type(uint256).max));
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    function test_Join_RevertsUndersizedAndZeroAllowance() public {
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond - 1);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, bond, bond - 1));
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        tok.approve(address(sc), 0);
+        vm.expectRevert(abi.encodeWithSelector(StackyCircle.AllowanceNotExact.selector, bond, 0));
+        sc.join(id, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    // ---------- invite codes ----------
+
+    function test_Invite_OpenCircleIgnoresCode() public {
+        _joinRaw2(0, bytes32(uint256(0xdead)));
+        assertEq(sc.getSeat(id, u[0]).slotPlusOne, 1);
+    }
+
+    function _joinRaw2(uint256 i, bytes32 code) internal {
+        _joinWith(id, i, code);
+    }
+
+    function test_Invite_HashedAcceptsCorrectCode() public {
+        bytes32 code = keccak256("secret code");
+        uint256 hid = _createWith(address(tok), C, 5, keccak256(abi.encodePacked(code)));
+        _joinWith(hid, 0, code);
+        assertEq(sc.getSeat(hid, u[0]).slotPlusOne, 1);
+    }
+
+    function test_Invite_HashedRevertsWrongOrEmptyCode() public {
+        bytes32 code = keccak256("secret code");
+        uint256 hid = _createWith(address(tok), C, 5, keccak256(abi.encodePacked(code)));
+        vm.startPrank(u[0]);
+        tok.approve(address(sc), bond);
+        vm.expectRevert(StackyCircle.InvalidInvite.selector);
+        sc.join(hid, agentOf(0), bytes32(uint256(1)), bond);
+        vm.expectRevert(StackyCircle.InvalidInvite.selector);
+        sc.join(hid, agentOf(0), bytes32(0), bond);
+        vm.stopPrank();
+    }
+
+    // ---------- leave ----------
+
+    function test_Leave_RefundsBondAndEmits() public {
+        _join(id, 0);
+        uint256 before_ = tok.balanceOf(u[0]);
+        vm.expectEmit(true, true, false, false, address(sc));
+        emit StackyCircle.Left(id, u[0]);
+        vm.prank(u[0]);
+        sc.leave(id);
+        assertEq(tok.balanceOf(u[0]), before_ + bond);
+        assertEq(tok.balanceOf(address(sc)), 0);
+        assertEq(sc.getCircle(id).joined, 0);
+        assertEq(sc.getSeat(id, u[0]).slotPlusOne, 0);
+        assertEq(sc.getMembers(id).length, 0);
+    }
+
+    function test_Leave_SwapAndPopCompactsMembers() public {
+        for (uint256 i; i < 4; ++i) _join(id, i);
+        vm.prank(u[1]);
+        sc.leave(id);
+        address[] memory m = sc.getMembers(id);
+        assertEq(m.length, 3);
+        assertEq(m[0], u[0]);
+        assertEq(m[1], u[3]); // last swapped into the vacated slot
+        assertEq(m[2], u[2]);
+        assertEq(sc.getSeat(id, u[3]).slotPlusOne, 2);
+        assertEq(sc.getSeat(id, u[2]).slotPlusOne, 3);
+        assertEq(sc.getSeat(id, u[0]).slotPlusOne, 1);
+        assertEq(sc.getCircle(id).joined, 3);
+    }
+
+    function test_Leave_LastMemberNoSwap() public {
+        for (uint256 i; i < 3; ++i) _join(id, i);
+        vm.prank(u[2]);
+        sc.leave(id);
+        address[] memory m = sc.getMembers(id);
+        assertEq(m.length, 2);
+        assertEq(m[0], u[0]);
+        assertEq(m[1], u[1]);
+    }
+
+    function test_Leave_FreesAgentIdAndSeatForReuse() public {
+        _join(id, 0);
+        vm.prank(u[0]);
+        sc.leave(id);
+        _join(id, 0); // same wallet + same agent id can re-enter
+        assertEq(sc.getSeat(id, u[0]).slotPlusOne, 1);
+    }
+
+    function test_Leave_FullCircleAfterSwapStillStartsAndPaysInNewOrder() public {
+        for (uint256 i; i < 3; ++i) _join(id, i);
+        vm.prank(u[0]);
+        sc.leave(id); // members: [u2, u1]
+        _join(id, 3);
+        _join(id, 4);
+        _join(id, 0); // members: [u2,u1,u3,u4,u0]
+        assertGt(sc.getCircle(id).startTime, 0);
+        address[] memory m = sc.getMembers(id);
+        assertEq(m[0], u[2]);
+        assertEq(m[4], u[0]);
+        _play(id, 5, 0);
+        _withdrawAll(id);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    function test_Leave_WorksWhilePausedAndAfterDeadline() public {
+        _join(id, 0);
+        vm.prank(owner);
+        sc.setPaused(true);
+        vm.warp(block.timestamp + 40 days);
+        vm.prank(u[0]);
+        sc.leave(id);
+        assertEq(sc.getSeat(id, u[0]).slotPlusOne, 0);
+    }
+
+    function test_Leave_RevertsNotMember() public {
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.NotMember.selector);
+        sc.leave(id);
+    }
+
+    function test_Leave_RevertsCircleNotFound() public {
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.CircleNotFound.selector);
+        sc.leave(55);
+    }
+
+    function test_Leave_RevertsAfterStart() public {
+        _joinAll(id, 5);
+        vm.prank(u[0]);
+        vm.expectRevert(StackyCircle.EnrollmentClosed.selector);
+        sc.leave(id);
+    }
+
+    function test_Leave_CannotLeaveTwice() public {
+        _join(id, 0);
+        vm.startPrank(u[0]);
+        sc.leave(id);
+        vm.expectRevert(StackyCircle.NotMember.selector);
+        sc.leave(id);
+        vm.stopPrank();
+    }
+}

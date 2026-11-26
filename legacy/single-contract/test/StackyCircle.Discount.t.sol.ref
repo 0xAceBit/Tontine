@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {StackyCircle} from "../StackyCircle.sol";
+import {MockStable} from "../mocks/MockStable.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+/// Bond discount rule: k = number of the Agent ID's per-token top-3 clean contributions
+/// (circles of size >= 5) that are >= the new circle's contribution; bps = 10000 - 2500*k,
+/// and 10000 if the Agent ID has ever defaulted. reputation.completed is informational only.
+contract StackyCircleDiscountTest is StackyBase {
+    uint256 internal constant FULL5 = 4; // (size-1) for size 5
+
+    // ---------- helpers ----------
+
+    function _ceil(uint256 c, uint256 n, uint256 bps) internal pure returns (uint256) {
+        return (c * (n - 1) * bps + 9999) / 10000;
+    }
+
+    /// Clean size-n circle in `token` at contribution c for u[0..n-1]; withdraws all bonds.
+    function _cleanTok(address token, uint256 c, uint8 n) internal returns (uint256 id) {
+        id = _createWith(token, c, n, bytes32(0));
+        _joinAll(id, n);
+        _play(id, n, 0);
+        _withdrawAll(id);
+    }
+
+    function _clean(uint256 c, uint8 n) internal returns (uint256) {
+        return _cleanTok(address(tok), c, n);
+    }
+
+    function _quote(address token, uint256 c, uint8 n, uint256 who) internal returns (uint256) {
+        uint256 id = _createWith(token, c, n, bytes32(0));
+        return sc.bondFor(id, agentOf(who));
+    }
+
+    function _q(uint256 c) internal returns (uint256) {
+        return _quote(address(tok), c, 5, 0);
+    }
+
+    function _expectTop(uint256 a, uint256 b, uint256 c) internal view {
+        uint128[3] memory t = sc.topCleanContributions(agentOf(0), address(tok));
+        assertEq(t[0], a, "top[0]");
+        assertEq(t[1], b, "top[1]");
+        assertEq(t[2], c, "top[2]");
+    }
+
+    function _skipAll(uint256 n, uint256 k) internal pure returns (uint256 m) {
+        for (uint256 r; r < n; ++r) m |= uint256(1) << (k * n + r);
+    }
+
+    // ---------- farming resistance ----------
+
+    function test_Farming_ThreeSmallCirclesThenLargeGets100PercentBond() public {
+        uint256 small = C / 10;
+        for (uint256 j; j < 3; ++j) _clean(small, 5);
+        _expectTop(small, small, small);
+        (uint32 completed, uint32 defaults) = sc.reputation(agentOf(0));
+        assertEq(completed, 3, "completed counter is informational");
+        assertEq(defaults, 0);
+
+        uint256 big = _create(5); // contribution C > small
+        assertEq(sc.bondFor(big, agentOf(0)), FULL5 * C, "no entry >= C => 100%");
+
+        // the quote is exactly what join pulls and records
+        uint256 before_ = tok.balanceOf(u[0]);
+        _join(big, 0);
+        assertEq(sc.getSeat(big, u[0]).bond, FULL5 * C);
+        assertEq(before_ - tok.balanceOf(u[0]), FULL5 * C);
+
+        // the same history does discount a circle at the small contribution (k=3)
+        assertEq(_q(small), _ceil(small, 5, 2500));
+        // one wei above the farmed contribution is back to 100%
+        assertEq(_q(small + 1), (small + 1) * FULL5);
+    }
+
+    function test_Farming_ManySmallCirclesNeverUnlockLargeDiscount() public {
+        for (uint256 j; j < 6; ++j) _clean(1e18, 5);
+        (uint32 completed,) = sc.reputation(agentOf(0));
+        assertEq(completed, 6);
+        assertEq(_q(C), FULL5 * C);
+        assertEq(_q(2e18), 2e18 * FULL5);
+        assertEq(_q(1e18), _ceil(1e18, 5, 2500));
+    }
+
+    // ---------- tiers: equal and larger past circles ----------
+
+    function test_EqualContributionCountsTowardEachTier() public {
+        assertEq(_q(C), 400e18);
+        _clean(C, 5);
+        assertEq(_q(C), 300e18, "k=1");
+        _clean(C, 5);
+        assertEq(_q(C), 200e18, "k=2");
+        _clean(C, 5);
+        assertEq(_q(C), 100e18, "k=3");
+        _clean(C, 5);
+        assertEq(_q(C), 100e18, "k capped at 3");
+        _expectTop(C, C, C);
+    }
+
+    function test_LargerPastCircleDiscountsSmallerNewCircle() public {
+        _clean(5 * C, 5);
+        assertEq(_q(C), _ceil(C, 5, 7500), "5C past discounts C");
+        assertEq(_q(5 * C), _ceil(5 * C, 5, 7500), "equal counts");
+        assertEq(_q(5 * C + 1), (5 * C + 1) * FULL5, "larger new circle: no discount");
+
+        _clean(3 * C, 5);
+        _expectTop(5 * C, 3 * C, 0);
+        assertEq(_q(C), _ceil(C, 5, 5000), "k=2");
+        assertEq(_q(3 * C), _ceil(3 * C, 5, 5000), "k=2 at equal to second");
+        assertEq(_q(4 * C), _ceil(4 * C, 5, 7500), "only 5C >= 4C");
+        assertEq(_q(5 * C), _ceil(5 * C, 5, 7500));
+        assertEq(_q(6 * C), 6 * C * FULL5);
+    }
+
+    function test_DiscountAppliesAcrossCircleSizes() public {
+        // entry earned in a size-6 circle discounts a size-5 and a size-8 circle at <= contribution
+        _clean(C, 6);
+        _expectTop(C, 0, 0);
+        assertEq(_quote(address(tok), C, 5, 0), _ceil(C, 5, 7500));
+        assertEq(_quote(address(tok), C, 8, 0), _ceil(C, 8, 7500));
+        // and a size-3 new circle is discounted too (new circle size does not matter)
+        assertEq(_quote(address(tok), C, 3, 0), _ceil(C, 3, 7500));
+    }
+
+    // ---------- top-3 insertion order and eviction ----------
+
+    function test_Insert_Descending() public {
+        _clean(3 * C, 5);
+        _expectTop(3 * C, 0, 0);
+        _clean(2 * C, 5);
+        _expectTop(3 * C, 2 * C, 0);
+        _clean(C, 5);
+        _expectTop(3 * C, 2 * C, C);
+    }
+
+    function test_Insert_Ascending() public {
+        _clean(C, 5);
+        _expectTop(C, 0, 0);
+        _clean(2 * C, 5);
+        _expectTop(2 * C, C, 0);
+        _clean(3 * C, 5);
+        _expectTop(3 * C, 2 * C, C);
+    }
+
+    function test_Insert_Equal() public {
+        _clean(2 * C, 5);
+        _clean(2 * C, 5);
+        _expectTop(2 * C, 2 * C, 0);
+        _clean(2 * C, 5);
+        _expectTop(2 * C, 2 * C, 2 * C);
+    }
+
+    function test_Insert_MiddleValue() public {
+        _clean(3 * C, 5);
+        _clean(C, 5);
+        _expectTop(3 * C, C, 0);
+        _clean(2 * C, 5);
+        _expectTop(3 * C, 2 * C, C);
+    }
+
+    function test_Insert_EqualToTopAndToMiddle() public {
+        _clean(3 * C, 5);
+        _clean(2 * C, 5);
+        _clean(C, 5);
+        _clean(3 * C, 5); // equal to top: pushes smallest out
+        _expectTop(3 * C, 3 * C, 2 * C);
+        _clean(3 * C, 5);
+        _expectTop(3 * C, 3 * C, 3 * C);
+    }
+
+    function test_Evict_FourthLargerEvictsSmallest() public {
+        _clean(3 * C, 5);
+        _clean(2 * C, 5);
+        _clean(C, 5);
+        _clean(5 * C / 2, 5); // between top[0] and top[1]... 2.5C lands second
+        _expectTop(3 * C, 5 * C / 2, 2 * C);
+        _clean(4 * C, 5); // new maximum evicts the smallest again
+        _expectTop(4 * C, 3 * C, 5 * C / 2);
+        _clean(C, 5); // below the minimum: ignored
+        _expectTop(4 * C, 3 * C, 5 * C / 2);
+    }
+
+    function test_Evict_FourthLargerThanOnlyThirdReplacesThird() public {
+        _clean(3 * C, 5);
+        _clean(2 * C, 5);
+        _clean(C, 5);
+        _clean(C + 1, 5); // > top[2] only
+        _expectTop(3 * C, 2 * C, C + 1);
+    }
+
+    function test_Evict_FourthEqualToSmallestIgnoredAndSmallerIgnored() public {
+        _clean(3 * C, 5);
+        _clean(2 * C, 5);
+        _clean(C, 5);
+        _clean(C, 5);
+        _expectTop(3 * C, 2 * C, C);
+        _clean(C - 1, 5);
+        _expectTop(3 * C, 2 * C, C);
+        // ignored entries do not change the quotes
+        assertEq(_q(C), _ceil(C, 5, 2500));
+        assertEq(_q(C + 1), _ceil(C + 1, 5, 5000));
+    }
+
+    function test_Evict_EvictedValueNoLongerDiscounts() public {
+        _clean(C, 5);
+        _clean(C, 5);
+        _clean(C, 5);
+        assertEq(_q(C), _ceil(C, 5, 2500));
+        _clean(2 * C, 5); // evicts one C
+        _expectTop(2 * C, C, C);
+        assertEq(_q(C), _ceil(C, 5, 2500), "still k=3: 2C,C,C all >= C");
+        assertEq(_q(2 * C), _ceil(2 * C, 5, 7500), "k=1: only 2C");
+    }
+
+    // ---------- tokens tracked separately ----------
+
+    function test_TokensTrackedSeparately() public {
+        MockStable t2 = new MockStable();
+        vm.prank(owner);
+        sc.setTokenAllowed(address(t2), true);
+        for (uint256 i; i < 20; ++i) t2.mint(u[i], 1_000_000e18);
+
+        _clean(C, 5);
+        _clean(C, 5);
+        assertEq(_quote(address(t2), C, 5, 0), FULL5 * C, "t2 has no history");
+        _expectTop(C, C, 0);
+        uint128[3] memory t = sc.topCleanContributions(agentOf(0), address(t2));
+        assertEq(t[0], 0);
+
+        _cleanTok(address(t2), 3 * C, 5);
+        t = sc.topCleanContributions(agentOf(0), address(t2));
+        assertEq(t[0], 3 * C);
+        assertEq(t[1], 0);
+        _expectTop(C, C, 0); // tok list untouched
+        assertEq(_quote(address(t2), C, 5, 0), _ceil(C, 5, 7500), "k=1 in t2");
+        assertEq(_q(C), _ceil(C, 5, 5000), "k=2 in tok");
+        assertEq(_q(2 * C), FULL5 * 2 * C, "t2's 3C does not discount tok");
+    }
+
+    // ---------- size < 5 ----------
+
+    function test_SmallCircles_GiveNoEntryAndNoDiscount() public {
+        _clean(10 * C, 3);
+        _clean(10 * C, 4);
+        _expectTop(0, 0, 0);
+        (uint32 completed,) = sc.reputation(agentOf(0));
+        assertEq(completed, 0);
+        assertEq(_q(C), FULL5 * C);
+        _clean(C, 5);
+        _expectTop(C, 0, 0);
+    }
+
+    function test_SmallCircleDoesNotDisturbExistingEntries() public {
+        _clean(2 * C, 5);
+        _clean(10 * C, 4);
+        _expectTop(2 * C, 0, 0);
+    }
+
+    // ---------- defaults ----------
+
+    function test_AnyDefaultForces100PercentForAllCircles() public {
+        for (uint256 j; j < 3; ++j) _clean(2 * C, 5);
+        assertEq(_q(C), _ceil(C, 5, 2500));
+        // u0 skips exactly one non-own round
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        _play(id, 5, uint256(1) << 1);
+        _withdrawAll(id);
+        (, uint32 d) = sc.reputation(agentOf(0));
+        assertEq(d, 1);
+        // entries persist but never discount again
+        _expectTop(2 * C, 2 * C, 2 * C);
+        assertEq(_q(C), FULL5 * C);
+        assertEq(_q(C / 2), (C / 2) * FULL5);
+        assertEq(_q(2 * C), 2 * C * FULL5);
+        assertEq(_quote(address(tok), C, 20, 0), C * 19);
+        // others keep discounts (k=3 for C and for 2C)
+        assertEq(_quote(address(tok), C, 5, 1), _ceil(C, 5, 2500));
+        // further clean circles do not rehabilitate
+        _clean(C, 5);
+        _clean(C, 5);
+        assertEq(_q(C), FULL5 * C);
+    }
+
+    function test_DefaultInOtherTokenForcesFullBondEverywhere() public {
+        MockStable t2 = new MockStable();
+        vm.prank(owner);
+        sc.setTokenAllowed(address(t2), true);
+        for (uint256 i; i < 20; ++i) t2.mint(u[i], 1_000_000e18);
+        _clean(C, 5);
+        _clean(C, 5);
+        uint256 id = _createWith(address(t2), C, 5, bytes32(0));
+        _joinAll(id, 5);
+        _play(id, 5, uint256(1) << 3); // u0 skips round 3
+        _withdrawAll(id);
+        assertEq(_q(C), FULL5 * C, "default in t2 disables discounts in tok");
+        assertEq(_quote(address(tok), C / 2, 5, 0), (C / 2) * FULL5);
+    }
+
+    function test_DefaultInSmallCircleForcesFullBond() public {
+        _clean(C, 5);
+        _clean(C, 5);
+        uint256 id = _create(3);
+        _joinAll(id, 3);
+        _play(id, 3, _skipAll(3, 0));
+        _withdrawAll(id);
+        (, uint32 d) = sc.reputation(agentOf(0));
+        assertEq(d, 1);
+        assertEq(_q(C), FULL5 * C);
+    }
+
+    function test_DefaulterGetsNoEntryForThatCircleOthersDo() public {
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        _play(id, 5, _skipAll(5, 2));
+        _withdrawAll(id);
+        uint128[3] memory t = sc.topCleanContributions(agentOf(2), address(tok));
+        assertEq(t[0], 0);
+        t = sc.topCleanContributions(agentOf(0), address(tok));
+        assertEq(t[0], C);
+        assertEq(_quote(address(tok), C, 5, 2), FULL5 * C);
+        assertEq(_quote(address(tok), C, 5, 0), _ceil(C, 5, 7500));
+    }
+
+    // ---------- skip-all regression at 100% ----------
+
+    /// Farm small circles, then join a larger one at a full bond; a member who skips every
+    /// round must end exactly where it started (cannot profit) and nobody is short.
+    function test_SkipAllRegression_FarmedThenLargeCircleIs100PercentAndNoProfit() public {
+        for (uint256 j; j < 3; ++j) _clean(C / 4, 5);
+        uint256 id = _create(5);
+        for (uint256 i; i < 5; ++i) assertEq(sc.bondFor(id, agentOf(i)), FULL5 * C);
+        _joinAll(id, 5);
+        uint256 k = 4;
+        uint256 pre = tok.balanceOf(u[k]) + FULL5 * C;
+        _play(id, 5, _skipAll(5, k));
+        for (uint256 r; r < 5; ++r) assertEq(sc.getRound(id, r).pot, r == k ? 4 * C : 5 * C);
+        assertEq(sc.getSeat(id, u[k]).bond, 0);
+        _withdrawAll(id);
+        assertEq(tok.balanceOf(u[k]), pre, "skipper nets zero");
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    function test_SkipAllRegression_EveryoneSkipsEverything_ConservesFunds() public {
+        for (uint256 j; j < 3; ++j) _clean(C / 4, 5);
+        uint256 id = _create(5);
+        _joinAll(id, 5);
+        uint256 total = tok.balanceOf(address(sc));
+        assertEq(total, 5 * FULL5 * C);
+        _play(id, 5, type(uint256).max);
+        // full bonds cover every non-own miss: pots are (n-1)*c each
+        for (uint256 r; r < 5; ++r) assertEq(sc.getRound(id, r).pot, 4 * C);
+        _withdrawAll(id);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+}

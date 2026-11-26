@@ -1,0 +1,611 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+
+/// @title Minimal Agent ID ownership interface
+/// @notice Only standard balance and ownership reads are required.
+/// @dev No enumeration, metadata, transfer, or handle lookup is used.
+interface IAgentId {
+    /// @notice Returns the number of IDs held by an account.
+    /// @dev Used as the membership balance gate.
+    function balanceOf(address account) external view returns (uint256);
+
+    /// @notice Returns the owner of an ID.
+    /// @dev May revert for a nonexistent ID; joining translates that failure.
+    function ownerOf(uint256 tokenId) external view returns (address);
+}
+
+/// @title StackyCircle rotating savings circles
+/// @notice Members post reputation-sized bonds and personally contribute and claim.
+/// @dev Immutable, no proxy, fees, automated pulls, or admin withdrawal. The complete
+/// list of privileged operational powers is setPaused (blocks createCircle and join
+/// only) and setTokenAllowed (affects creation of new circles only). Ownable2Step
+/// additionally permits two-step succession/cancellation of the owner role, not
+/// control over funds. Renunciation always reverts. Transfers out go exclusively
+/// to msg.sender for their own refund, pot, or remaining bond; pulls only debit
+/// msg.sender. Approvals must equal the exact amount pulled and be zero afterward.
+/// Amounts are token base units. Only trusted standard, non-rebasing ERC20s should
+/// be allowed; balance-delta checks reject inexact incoming transfers but cannot
+/// prevent future issuer freezes or rebases. Discounted bonds can leave pots short.
+/// Bond discounts require prior clean circles with at least MIN_REPUTATION_SIZE
+/// members and contributions at least as large in the same token; any lifetime
+/// default disables discounts. The global completion counter is informational only.
+/// A recipient's own missed contribution reduces their pot without consuming their
+/// bond, but still counts as a default. Invite codes become public on joining and
+/// are not sniper-proof.
+/// Round numbers are zero-based and windows are fixed from startTime. Closing
+/// early never advances the next window. Closures are sequential, including when
+/// catching up overdue rounds; claims still wait for the scheduled round end.
+contract StackyCircle is Ownable2Step, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
+    /// @notice Packed circle configuration and progress.
+    /// @dev Token and timing/progress fields share one slot; contribution is capped so every pot fits uint128.
+    struct Circle {
+        address token;
+        uint40 joinDeadline;
+        uint40 startTime;
+        uint8 size;
+        uint8 joined;
+        uint8 closedRounds;
+        uint32 roundDuration;
+        uint128 contribution;
+        bytes32 inviteHash;
+    }
+
+    /// @notice A wallet's seat and remaining collateral.
+    /// @dev slotPlusOne is zero for a nonmember; the remaining fields pack beside bond.
+    struct Seat {
+        uint128 bond;
+        uint8 slotPlusOne;
+        bool defaulted;
+        bool bondWithdrawn;
+        uint256 agentId;
+    }
+
+    /// @notice Accounting for one payout round.
+    /// @dev Twenty payment flags fit uint32; all fields occupy a single slot.
+    struct Round {
+        uint128 pot;
+        uint32 paidBitmap;
+        bool closed;
+        bool claimed;
+    }
+
+    /// @notice Lifetime reputation keyed by Agent ID rather than wallet.
+    /// @dev Packed uint32 counters saturate instead of eventually blocking circle settlement.
+    struct Reputation {
+        uint32 completed;
+        uint32 defaults;
+    }
+
+    /// @notice A required address was zero or the Agent ID address had no code.
+    /// @dev Applies to the Agent ID contract and token configuration; Ownable checks initialOwner.
+    error ZeroAddress();
+    /// @notice New creation and joining are paused.
+    /// @dev Settlement and all exit paths remain enabled.
+    error CreationPaused();
+    /// @notice The token is not allowed for new circles.
+    /// @dev Existing circles do not consult the whitelist.
+    /// @param token The token rejected by the new-circle whitelist.
+    error TokenNotAllowed(address token);
+    /// @notice Circle parameters exceed supported bounds.
+    /// @dev Also covers zero contribution and amounts whose maximum pot exceeds uint128.
+    error InvalidParameters();
+    /// @notice The circle does not exist.
+    /// @dev Circle IDs begin at one.
+    error CircleNotFound();
+    /// @notice The circle can no longer accept joins or pre-start leaves.
+    /// @dev Includes started/full circles and expired join windows for joining.
+    error EnrollmentClosed();
+    /// @notice The caller or Agent ID already has a seat.
+    /// @dev Uniqueness is enforced independently by wallet and ID within each circle.
+    error SeatTaken();
+    /// @notice The caller holds no Agent ID.
+    /// @dev Checked using balanceOf before verifying the supplied ID.
+    error NoAgentId();
+    /// @notice The caller does not own the supplied Agent ID.
+    /// @dev Also translates a reverting ownerOf call.
+    error NotAgentIdOwner();
+    /// @notice The invite code is incorrect.
+    /// @dev A zero inviteHash denotes an open circle.
+    error InvalidInvite();
+    /// @notice The caller's quoted bond differs from current reputation pricing.
+    /// @dev Reverts before any token transfer, preserving exact-amount approvals.
+    error BondMismatch(uint256 expected, uint256 actual);
+    /// @notice The caller has no seat in this circle.
+    /// @dev ID ownership changes never transfer the original wallet's seat or funds.
+    error NotMember();
+    /// @notice The requested action is outside an active contribution window.
+    /// @dev Applies before start, after the final window, and to early-closed windows.
+    error NoActiveRound();
+    /// @notice This seat already contributed to the round.
+    /// @dev Paid bitmap prevents double pulls.
+    error AlreadyPaid();
+    /// @notice The requested round is outside this circle.
+    /// @dev Valid indexes are zero through size minus one.
+    error InvalidRound();
+    /// @notice An earlier round must be closed first.
+    /// @dev Bond deductions and reputation finalization occur in chronological order.
+    /// @param expected The next round that must be closed.
+    /// @param supplied The round requested for closure.
+    error RoundOutOfOrder(uint256 expected, uint256 supplied);
+    /// @notice The round has already been closed.
+    /// @dev Claims of closed but unclaimed rounds are still supported.
+    error RoundAlreadyClosed();
+    /// @notice The round cannot yet be closed or claimed.
+    /// @dev Closing allows an early all-paid round; claiming always requires the scheduled end.
+    error RoundNotOver();
+    /// @notice Only the designated recipient can claim this pot.
+    /// @dev Recipients are fixed by the final pre-start member order.
+    /// @param id The circle whose pot was requested.
+    /// @param round The zero-based payout round.
+    /// @param caller The account attempting to claim.
+    /// @param recipient The designated recipient of this pot.
+    error NotRecipient(uint256 id, uint256 round, address caller, address recipient);
+    /// @notice This pot was already claimed.
+    /// @dev Prevents duplicate outgoing transfers, including zero-value pots.
+    error AlreadyClaimed();
+    /// @notice All rounds must be closed before bond withdrawal.
+    /// @dev Does not require recipients to have claimed their pots.
+    error CircleNotFinished();
+    /// @notice This member already withdrew their bond.
+    /// @dev The seat stays occupied after completion.
+    error BondAlreadyWithdrawn();
+    /// @notice No remaining bond is available to withdraw.
+    /// @dev Fully consumed bonds require no transfer.
+    error NothingToWithdraw();
+    /// @notice A token pull did not deliver exactly the requested amount.
+    /// @dev Rejects taxed transfers and balance decreases during the pull.
+    error InexactTransfer();
+    /// @notice The caller's token allowance differs from the required exact amount.
+    /// @dev Checked before a pull and afterward with required equal to zero.
+    /// @param required The allowance required at this stage of the pull.
+    /// @param actual The allowance reported by the token.
+    error AllowanceNotExact(uint256 required, uint256 actual);
+    /// @notice Ownership renunciation is disabled.
+    /// @dev Ownership succession remains available through Ownable2Step.
+    error RenounceDisabled();
+
+    /// @notice A circle was created without moving funds.
+    /// @dev ID and token indexing provide lookup without a name/wallet directory.
+    event CircleCreated(uint256 indexed id, address creator, address indexed token, uint256 contribution, uint8 size, uint32 roundDuration, uint40 joinDeadline);
+    /// @notice A member posted collateral and took a seat.
+    /// @dev Contains only addresses and numeric IDs, never names or handles.
+    event Joined(uint256 indexed id, address indexed member, uint256 agentId, uint256 bond);
+    /// @notice A pre-start member left and received their bond.
+    /// @dev Remaining members are compacted by swap-and-pop.
+    event Left(uint256 indexed id, address indexed member);
+    /// @notice The last seat was filled and the schedule started.
+    /// @dev Payout order is now immutable.
+    event Started(uint256 indexed id, uint40 startTime);
+    /// @notice A member paid the exact contribution.
+    /// @dev Round indexes are zero-based.
+    event Contributed(uint256 indexed id, uint256 indexed round, address indexed member);
+    /// @notice A member missed a contribution.
+    /// @dev covered is the amount reallocated from their remaining bond, possibly zero;
+    /// it is always zero for the round's recipient, whose own pot simply stays smaller.
+    /// @param id The circle in which the contribution was missed.
+    /// @param round The zero-based payout round.
+    /// @param member The member who missed the contribution.
+    /// @param covered The bond amount added to the pot.
+    event Defaulted(uint256 indexed id, uint256 indexed round, address indexed member, uint256 covered);
+    /// @notice A round's pot was finalized.
+    /// @dev Closing itself never transfers tokens.
+    event RoundClosed(uint256 indexed id, uint256 indexed round, uint256 pot);
+    /// @notice The recipient personally withdrew a finalized pot.
+    /// @dev recipient is always msg.sender.
+    event Claimed(uint256 indexed id, uint256 indexed round, address indexed recipient, uint256 amount);
+    /// @notice A member personally withdrew their remaining bond.
+    /// @dev member is always msg.sender.
+    event BondWithdrawn(uint256 indexed id, address indexed member, uint256 amount);
+    /// @notice An Agent ID's lifetime reputation changed.
+    /// @dev Defaults increment at most once per member per circle; completion needs size at least five.
+    event ReputationUpdated(uint256 indexed agentId, uint32 completed, uint32 defaults);
+    /// @notice Creation/join pause status changed.
+    /// @dev No existing member's settlement or exit is paused.
+    event Paused(bool paused);
+    /// @notice The new-circle token whitelist changed.
+    /// @dev Existing circles remain usable even if their token is removed.
+    event TokenAllowed(address indexed token, bool allowed);
+
+    /// @notice Minimum number of members.
+    uint8 public constant MIN_SIZE = 3;
+    /// @notice Maximum number of members and upper bound on settlement loops.
+    uint8 public constant MAX_SIZE = 20;
+    /// @notice Minimum round duration in seconds.
+    uint32 public constant MIN_ROUND_DURATION = 1 days;
+    /// @notice Maximum round duration in seconds.
+    uint32 public constant MAX_ROUND_DURATION = 90 days;
+    /// @notice Maximum time from creation to the join deadline.
+    uint32 public constant MAX_JOIN_WINDOW = 30 days;
+    /// @notice Minimum circle size eligible for completion credit.
+    uint8 public constant MIN_REPUTATION_SIZE = 5;
+    /// @notice The immutable Agent ID contract used for join-time ownership checks.
+    IAgentId public immutable agentId;
+    /// @notice Whether new creation and joining are paused.
+    bool public paused;
+    /// @notice Token eligibility for new circles only.
+    mapping(address => bool) public allowedToken;
+    /// @notice Next unused circle ID; IDs start at one.
+    uint256 public nextCircleId = 1;
+
+    mapping(uint256 => Circle) private _circles;
+    mapping(uint256 => address[]) private _members;
+    mapping(uint256 => mapping(address => Seat)) private _seats;
+    mapping(uint256 => mapping(uint256 => bool)) private _agentSeat;
+    mapping(uint256 => mapping(uint256 => Round)) private _rounds;
+    mapping(uint256 => Reputation) private _reputation;
+
+    /// @notice The three largest clean-circle contributions per Agent ID and token.
+    /// @dev Sorted descending with zero denoting an empty entry; only completions in
+    /// circles with at least MIN_REPUTATION_SIZE members qualify, including equal amounts.
+    mapping(uint256 agentId => mapping(address token => uint128[3])) private _topClean;
+
+    /// @notice Initializes the identity contract and two-step owner role.
+    /// @dev Both addresses must be nonzero and agentId_ must have deployed code;
+    /// no tokens are initially whitelisted.
+    /// @param agentId_ The deployed Agent ID contract used for ownership checks.
+    /// @param initialOwner The initial holder of the two-step owner role.
+    constructor(address agentId_, address initialOwner) Ownable(initialOwner) {
+        if (agentId_ == address(0) || agentId_.code.length == 0) revert ZeroAddress();
+        agentId = IAgentId(agentId_);
+    }
+
+    /// @notice Creates an empty savings circle and returns its numeric ID.
+    /// @dev Does not automatically enroll the creator or pull any tokens.
+    /// @param token The whitelisted contribution and bond token.
+    /// @param contribution The amount each member owes per round in token base units.
+    /// @param size The number of members and payout rounds.
+    /// @param roundDuration The duration of each round in seconds.
+    /// @param joinDeadline The last timestamp at which members may join.
+    /// @param inviteHash The invite code hash, or zero for an open circle.
+    /// @return id The newly created circle ID.
+    function createCircle(
+        address token, uint256 contribution, uint8 size, uint32 roundDuration,
+        uint40 joinDeadline, bytes32 inviteHash
+    ) external nonReentrant returns (uint256 id) {
+        if (paused) revert CreationPaused();
+        if (!allowedToken[token]) revert TokenNotAllowed(token);
+        if (size < MIN_SIZE || size > MAX_SIZE || roundDuration < MIN_ROUND_DURATION
+            || roundDuration > MAX_ROUND_DURATION || joinDeadline <= block.timestamp
+            || uint256(joinDeadline) > block.timestamp + MAX_JOIN_WINDOW
+            || contribution == 0 || contribution > type(uint128).max / size) {
+            revert InvalidParameters();
+        }
+        id = nextCircleId++;
+        Circle storage c = _circles[id];
+        c.token = token;
+        c.joinDeadline = joinDeadline;
+        c.size = size;
+        c.roundDuration = roundDuration;
+        c.contribution = uint128(contribution);
+        c.inviteHash = inviteHash;
+        emit CircleCreated(id, msg.sender, token, contribution, size, roundDuration, joinDeadline);
+    }
+
+    /// @notice Joins with an owned Agent ID and an exact quoted bond.
+    /// @dev The whitelist is intentionally not rechecked; only new-circle creation consults it.
+    /// Approve exactly the quoted bond to this contract; the allowance must be zero after the pull.
+    /// @param id The circle to join.
+    /// @param memberAgentId The caller-owned Agent ID used for this seat and reputation.
+    /// @param code The invite code, ignored for an open circle.
+    /// @param expectedBond The exact current bond quote and required pre-pull allowance.
+    function join(uint256 id, uint256 memberAgentId, bytes32 code, uint256 expectedBond) external nonReentrant {
+        if (paused) revert CreationPaused();
+        Circle storage c = _circle(id);
+        if (c.startTime != 0 || c.joined == c.size || block.timestamp > c.joinDeadline) revert EnrollmentClosed();
+        if (_seats[id][msg.sender].slotPlusOne != 0 || _agentSeat[id][memberAgentId]) revert SeatTaken();
+        if (c.inviteHash != bytes32(0) && keccak256(abi.encodePacked(code)) != c.inviteHash) revert InvalidInvite();
+        if (agentId.balanceOf(msg.sender) == 0) revert NoAgentId();
+        try agentId.ownerOf(memberAgentId) returns (address holder) {
+            if (holder != msg.sender) revert NotAgentIdOwner();
+        } catch {
+            revert NotAgentIdOwner();
+        }
+        uint256 bond = _bondFor(c, memberAgentId);
+        if (bond != expectedBond) revert BondMismatch(expectedBond, bond);
+        _members[id].push(msg.sender);
+        c.joined++;
+        _seats[id][msg.sender] = Seat(uint128(bond), c.joined, false, false, memberAgentId);
+        _agentSeat[id][memberAgentId] = true;
+        emit Joined(id, msg.sender, memberAgentId, bond);
+        if (c.joined == c.size) {
+            c.startTime = uint40(block.timestamp);
+            emit Started(id, c.startTime);
+        }
+        _pull(c.token, bond);
+    }
+
+    /// @notice Leaves an unstarted circle and refunds the caller's full bond.
+    /// @dev Works during pause and after the join deadline; swap-and-pop may change pre-start order.
+    function leave(uint256 id) external nonReentrant {
+        Circle storage c = _circle(id);
+        if (c.startTime != 0) revert EnrollmentClosed();
+        Seat storage s = _member(id, msg.sender);
+        uint256 amount = s.bond;
+        uint256 slot = s.slotPlusOne - 1;
+        uint256 last = _members[id].length - 1;
+        if (slot != last) {
+            address moved = _members[id][last];
+            _members[id][slot] = moved;
+            _seats[id][moved].slotPlusOne = uint8(slot + 1);
+        }
+        _members[id].pop();
+        delete _agentSeat[id][s.agentId];
+        delete _seats[id][msg.sender];
+        c.joined--;
+        emit Left(id, msg.sender);
+        IERC20(c.token).safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice Pays exactly one contribution for the caller's current timed round.
+    /// @dev No catch-up payments or auto-debits; each seat can pay once per round.
+    /// Approve exactly one contribution to this contract; the allowance must be zero after the pull.
+    /// @param id The circle whose current round receives the contribution.
+    function contribute(uint256 id) external nonReentrant {
+        Circle storage c = _circle(id);
+        Seat storage s = _member(id, msg.sender);
+        if (c.startTime == 0) revert NoActiveRound();
+        uint256 r = (block.timestamp - c.startTime) / c.roundDuration;
+        if (r >= c.size) revert NoActiveRound();
+        Round storage round = _rounds[id][r];
+        if (round.closed) revert NoActiveRound();
+        uint32 bit = uint32(1) << (s.slotPlusOne - 1);
+        if (round.paidBitmap & bit != 0) revert AlreadyPaid();
+        round.paidBitmap |= bit;
+        round.pot += c.contribution;
+        emit Contributed(id, r, msg.sender);
+        _pull(c.token, c.contribution);
+    }
+
+    /// @notice Finalizes the next unclosed round, without transferring tokens.
+    /// @dev Anyone may close after its deadline, or in its window if every seat paid.
+    function closeRound(uint256 id, uint256 r) external nonReentrant {
+        Circle storage c = _circle(id);
+        _closeRound(id, r, c);
+    }
+
+    /// @notice Claims the caller's assigned pot after its scheduled round end.
+    /// @dev Closes this round if necessary; earlier rounds must already be closed.
+    /// @param id The circle whose pot the caller claims.
+    /// @param r The caller's zero-based payout round.
+    function claim(uint256 id, uint256 r) external nonReentrant {
+        Circle storage c = _circle(id);
+        if (r >= c.size) revert InvalidRound();
+        if (c.startTime == 0 || block.timestamp < _roundEnd(c, r)) revert RoundNotOver();
+        if (_members[id][r] != msg.sender) revert NotRecipient(id, r, msg.sender, _members[id][r]);
+        Round storage round = _rounds[id][r];
+        if (round.claimed) revert AlreadyClaimed();
+        if (!round.closed) _closeRound(id, r, c);
+        uint256 amount = round.pot;
+        round.claimed = true;
+        emit Claimed(id, r, msg.sender, amount);
+        if (amount != 0) IERC20(c.token).safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice Withdraws only the caller's remaining bond after all rounds close.
+    /// @dev Does not depend on other members claiming, ID ownership, pause, or whitelist status.
+    function withdrawBond(uint256 id) external nonReentrant {
+        Circle storage c = _circle(id);
+        Seat storage s = _member(id, msg.sender);
+        if (c.closedRounds != c.size) revert CircleNotFinished();
+        if (s.bondWithdrawn) revert BondAlreadyWithdrawn();
+        uint256 amount = s.bond;
+        if (amount == 0) revert NothingToWithdraw();
+        s.bond = 0;
+        s.bondWithdrawn = true;
+        emit BondWithdrawn(id, msg.sender, amount);
+        IERC20(c.token).safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice Sets the pause flag for new-circle creation and joining only.
+    /// @dev This is one of the owner's only two operational powers; never blocks exits.
+    function setPaused(bool value) external onlyOwner {
+        paused = value;
+        emit Paused(value);
+    }
+
+    /// @notice Sets a token's eligibility for newly created circles only.
+    /// @dev Existing circles, including joining them, do not recheck this flag.
+    function setTokenAllowed(address token, bool allowed) external onlyOwner {
+        if (token == address(0)) revert ZeroAddress();
+        if (allowed && token.code.length == 0) revert InvalidParameters();
+        allowedToken[token] = allowed;
+        emit TokenAllowed(token, allowed);
+    }
+
+    /// @notice Always rejects ownership renunciation.
+    /// @dev Ownership may only be succeeded through the inherited two-step transfer mechanism.
+    function renounceOwnership() public pure override {
+        revert RenounceDisabled();
+    }
+
+    /// @notice Returns the exact current bond quote for an Agent ID in a circle.
+    /// @dev A quote is not locked until joining; expectedBond protects against stale pricing.
+    /// Discounts require prior clean circles with at least MIN_REPUTATION_SIZE members
+    /// and contributions at least as large in the same token; any default disables them.
+    /// The global completion counter does not affect the quote.
+    function bondFor(uint256 id, uint256 memberAgentId) external view returns (uint256) {
+        return _bondFor(_circle(id), memberAgentId);
+    }
+
+    /// @notice Returns the timed round and whether contributions are currently accepted.
+    /// @dev Before start returns (0,false); after the final window returns (size,false).
+    /// Early closure returns that window's index with active=false until the next window.
+    function currentRound(uint256 id) external view returns (uint256 round, bool active) {
+        Circle storage c = _circle(id);
+        if (c.startTime == 0) return (0, false);
+        round = (block.timestamp - c.startTime) / c.roundDuration;
+        if (round >= c.size) return (c.size, false);
+        active = !_rounds[id][round].closed;
+    }
+
+    /// @notice Returns a circle's configuration and progress by numeric ID.
+    /// @dev Does not enumerate circles by wallet, name, or handle.
+    function getCircle(uint256 id) external view returns (Circle memory) {
+        return _circle(id);
+    }
+
+    /// @notice Returns the at-most-twenty members of a specified circle in payout order.
+    /// @dev Pre-start leaves may reorder this list; started circles never change it.
+    function getMembers(uint256 id) external view returns (address[] memory) {
+        _circle(id);
+        return _members[id];
+    }
+
+    /// @notice Returns a wallet's seat within one explicitly specified circle.
+    /// @dev Nonmembers have slotPlusOne zero; no wallet-to-circles directory exists.
+    function getSeat(uint256 id, address member) external view returns (Seat memory) {
+        _circle(id);
+        return _seats[id][member];
+    }
+
+    /// @notice Returns a specified round's payment bitmap and pot accounting.
+    /// @dev pot is the finalized historical amount even after claim; claimed marks discharged liability.
+    function getRound(uint256 id, uint256 r) external view returns (Round memory) {
+        Circle storage c = _circle(id);
+        if (r >= c.size) revert InvalidRound();
+        return _rounds[id][r];
+    }
+
+    /// @notice Returns the Agent ID's lifetime clean completions and defaulted-circle count.
+    /// @dev Completions are informational only. Discounts require prior clean circles
+    /// with at least MIN_REPUTATION_SIZE members and contributions at least as large
+    /// in the same token; any default disables discounts when quoting future bonds.
+    function reputation(uint256 memberAgentId) external view returns (uint32 completed, uint32 defaults) {
+        Reputation storage rep = _reputation[memberAgentId];
+        return (rep.completed, rep.defaults);
+    }
+
+    /// @notice Returns the Agent ID's three largest clean-circle contributions for a token.
+    /// @dev Sorted descending with zero denoting an empty entry; only circles with at
+    /// least MIN_REPUTATION_SIZE members qualify. Entries remain after a later default,
+    /// but any lifetime default disables bond discounts.
+    /// @param memberAgentId The Agent ID whose clean contributions are requested.
+    /// @param token The contribution token whose history is requested.
+    /// @return contributions The three largest qualifying amounts in token base units.
+    function topCleanContributions(uint256 memberAgentId, address token) external view returns (uint128[3] memory contributions) {
+        return _topClean[memberAgentId][token];
+    }
+
+    function _circle(uint256 id) private view returns (Circle storage c) {
+        c = _circles[id];
+        if (c.token == address(0)) revert CircleNotFound();
+    }
+
+    function _member(uint256 id, address account) private view returns (Seat storage s) {
+        s = _seats[id][account];
+        if (s.slotPlusOne == 0) revert NotMember();
+    }
+
+    /// @notice Calculates the Agent ID's bond using qualifying clean-circle contributions.
+    /// @dev Prior clean circles must have at least MIN_REPUTATION_SIZE members and
+    /// contributions at least as large in the same token. Each of up to three such
+    /// completions reduces the bond by 2500 bps; any default requires 10000 bps.
+    /// The global completion counter is informational only; at most three entries are read.
+    /// @param c The circle whose contribution, token, and size determine the bond.
+    /// @param memberAgentId The Agent ID whose contribution history and defaults apply.
+    /// @return The required bond in token base units, rounded up.
+    function _bondFor(Circle storage c, uint256 memberAgentId) private view returns (uint256) {
+        Reputation storage rep = _reputation[memberAgentId];
+        uint256 bps = 10000;
+        if (rep.defaults == 0) {
+            uint128[3] storage top = _topClean[memberAgentId][c.token];
+            for (uint256 i; i < 3; ++i) {
+                if (top[i] < c.contribution) break;
+                bps -= 2500;
+            }
+        }
+        // Creation bounds c * size by uint128.max, so both products and rounding are safe.
+        return (uint256(c.contribution) * (c.size - 1) * bps + 9999) / 10000;
+    }
+
+    function _roundEnd(Circle storage c, uint256 r) private view returns (uint256) {
+        return uint256(c.startTime) + (r + 1) * c.roundDuration;
+    }
+
+    /// @notice Finalizes a round's pot, defaults, and any completion reputation.
+    /// @dev Closures are sequential. A recipient's own missed payment still defaults,
+    /// but never consumes their bond: moving collateral into their own pot would
+    /// return that collateral to them instead of preserving it for other recipients.
+    /// Their missing contribution therefore leaves their own pot smaller, with covered zero.
+    /// Other missing payments use the existing remaining-bond coverage rule.
+    /// @param id The circle being settled.
+    /// @param r The zero-based round to close.
+    /// @param c The circle's stored configuration and progress.
+    function _closeRound(uint256 id, uint256 r, Circle storage c) private {
+        if (r >= c.size) revert InvalidRound();
+        Round storage round = _rounds[id][r];
+        if (round.closed) revert RoundAlreadyClosed();
+        if (r != c.closedRounds) revert RoundOutOfOrder(c.closedRounds, r);
+        if (c.startTime == 0 || block.timestamp < uint256(c.startTime) + r * c.roundDuration) revert RoundNotOver();
+        uint32 allPaid = (uint32(1) << c.size) - 1;
+        if (block.timestamp < _roundEnd(c, r) && round.paidBitmap != allPaid) revert RoundNotOver();
+        for (uint256 i; i < c.size; ++i) {
+            if (round.paidBitmap & (uint32(1) << i) != 0) continue;
+            address member = _members[id][i];
+            Seat storage s = _seats[id][member];
+            uint128 covered;
+            if (i != r) {
+                covered = s.bond < c.contribution ? s.bond : c.contribution;
+                s.bond -= covered;
+                round.pot += covered;
+            }
+            if (!s.defaulted) {
+                s.defaulted = true;
+                Reputation storage rep = _reputation[s.agentId];
+                if (rep.defaults < type(uint32).max) rep.defaults++;
+                emit ReputationUpdated(s.agentId, rep.completed, rep.defaults);
+            }
+            emit Defaulted(id, r, member, covered);
+        }
+        round.closed = true;
+        c.closedRounds++;
+        emit RoundClosed(id, r, round.pot);
+        if (c.closedRounds == c.size && c.size >= MIN_REPUTATION_SIZE) {
+            for (uint256 i; i < c.size; ++i) {
+                Seat storage s = _seats[id][_members[id][i]];
+                if (s.defaulted) continue;
+                Reputation storage rep = _reputation[s.agentId];
+                if (rep.completed < type(uint32).max) rep.completed++;
+                uint128[3] storage top = _topClean[s.agentId][c.token];
+                if (c.contribution > top[2]) {
+                    if (c.contribution > top[0]) {
+                        top[2] = top[1];
+                        top[1] = top[0];
+                        top[0] = c.contribution;
+                    } else if (c.contribution > top[1]) {
+                        top[2] = top[1];
+                        top[1] = c.contribution;
+                    } else {
+                        top[2] = c.contribution;
+                    }
+                }
+                emit ReputationUpdated(s.agentId, rep.completed, rep.defaults);
+            }
+        }
+    }
+
+    /// @notice Pulls exactly the requested token amount from the caller.
+    /// @dev Requires allowance to equal amount before transferFrom and zero afterward,
+    /// leaving no spending authority; balance-delta checks also reject inexact receipts.
+    /// @param token The token to pull.
+    /// @param amount The exact transfer amount and required pre-pull allowance.
+    function _pull(address token, uint256 amount) private {
+        IERC20 asset = IERC20(token);
+        uint256 allowance = asset.allowance(msg.sender, address(this));
+        if (allowance != amount) revert AllowanceNotExact(amount, allowance);
+        uint256 beforeBalance = asset.balanceOf(address(this));
+        asset.safeTransferFrom(msg.sender, address(this), amount);
+        uint256 remaining = asset.allowance(msg.sender, address(this));
+        if (remaining != 0) revert AllowanceNotExact(0, remaining);
+        uint256 afterBalance = asset.balanceOf(address(this));
+        if (afterBalance < beforeBalance || afterBalance - beforeBalance != amount) revert InexactTransfer();
+    }
+}

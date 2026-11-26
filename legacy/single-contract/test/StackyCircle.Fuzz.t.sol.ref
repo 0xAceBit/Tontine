@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {StackyCircle} from "../StackyCircle.sol";
+import {StackyBase} from "./StackyCircle.Base.t.sol";
+
+contract StackyCircleFuzzTest is StackyBase {
+    /// bps for k = number of top-3 clean entries >= the new circle's contribution (k capped at 3).
+    function _bps(uint256 k) internal pure returns (uint256) {
+        if (k >= 3) return 2500;
+        if (k == 2) return 5000;
+        if (k == 1) return 7500;
+        return 10000;
+    }
+
+    function _ceilBond(uint256 c, uint256 n, uint256 bps) internal pure returns (uint256) {
+        return (c * (n - 1) * bps + 9999) / 10000;
+    }
+
+    // Fresh reputation: bond is exactly c*(n-1), for the whole permitted contribution range.
+    function testFuzz_BondMath_Fresh(uint256 cSeed, uint8 nSeed) public {
+        uint256 n = bound(nSeed, 3, 20);
+        uint256 c = bound(cSeed, 1, uint256(type(uint128).max) / n);
+        uint256 id = _createWith(address(tok), c, uint8(n), bytes32(0));
+        assertEq(sc.bondFor(id, agentOf(0)), c * (n - 1));
+        // pot n*c always fits uint128
+        assertLe(c * n, type(uint128).max);
+    }
+
+    // Tiered bonds follow ceil(c*(n-1)*bps/10000) after k completed circles; never exceed full bond.
+    function testFuzz_BondMath_Tiers(uint256 cSeed, uint8 nSeed, uint8 kSeed) public {
+        uint256 n = bound(nSeed, 5, 8);
+        uint256 c = bound(cSeed, 1, 1e22);
+        uint256 k = bound(kSeed, 0, 4);
+        uint256 prev = type(uint256).max;
+        for (uint256 j; j <= k; ++j) {
+            uint256 id = _createWith(address(tok), c, uint8(n), bytes32(0));
+            uint256 quoted = sc.bondFor(id, agentOf(0));
+            assertEq(quoted, _ceilBond(c, n, _bps(j)), "tier quote");
+            assertLe(quoted, c * (n - 1));
+            assertLe(quoted, prev, "bond never rises with clean completions");
+            prev = quoted;
+            if (j == k) break;
+            _joinAll(id, n);
+            _play(id, n, 0);
+            _withdrawAll(id);
+        }
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    // Pot and bond conservation with an arbitrary skip pattern (undiscounted bonds):
+    // every non-own miss is fully covered, the recipient's own miss shortens only their pot,
+    // and balance == sum(pots) + sum(bonds) until funds leave.
+    function testFuzz_PotTotals_ArbitrarySkips(uint8 nSeed, uint256 cSeed, uint64 mask) public {
+        uint256 n = bound(nSeed, 3, 8);
+        uint256 c = bound(cSeed, 1, 1e22);
+        uint256 id = _createWith(address(tok), c, uint8(n), bytes32(0));
+        _joinAll(id, n);
+        uint256 paid;
+        for (uint256 r; r < n; ++r) {
+            _warpRound(id, r);
+            for (uint256 i; i < n; ++i) {
+                if ((uint256(mask) >> (i * n + r)) & 1 == 0) {
+                    _contribOf(id, u[i]);
+                    paid++;
+                }
+            }
+            _warpEnd(id, r);
+            sc.closeRound(id, r);
+        }
+        uint256 sumPots;
+        uint256 sumBonds;
+        for (uint256 r; r < n; ++r) {
+            bool ownSkipped = (uint256(mask) >> (r * n + r)) & 1 == 1;
+            uint256 pot = sc.getRound(id, r).pot;
+            assertEq(pot, ownSkipped ? (n - 1) * c : n * c, "pot exact with undiscounted bonds");
+            sumPots += pot;
+            sumBonds += sc.getSeat(id, u[r]).bond;
+        }
+        assertEq(sumPots + sumBonds, n * (n - 1) * c + paid * c, "conservation");
+        assertEq(tok.balanceOf(address(sc)), sumPots + sumBonds);
+        for (uint256 r; r < n; ++r) {
+            vm.prank(u[r]);
+            sc.claim(id, r);
+        }
+        _withdrawAll(id);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    // Round-trip: a fully clean circle leaves every member exactly where they started.
+    function testFuzz_CleanCircle_NetZero(uint8 nSeed, uint256 cSeed) public {
+        uint256 n = bound(nSeed, 3, 12);
+        uint256 c = bound(cSeed, 1, 1e22);
+        uint256 id = _createWith(address(tok), c, uint8(n), bytes32(0));
+        uint256[] memory pre = new uint256[](n);
+        for (uint256 i; i < n; ++i) pre[i] = tok.balanceOf(u[i]);
+        _joinAll(id, n);
+        _play(id, n, 0);
+        _withdrawAll(id);
+        for (uint256 i; i < n; ++i) assertEq(tok.balanceOf(u[i]), pre[i]);
+        assertEq(tok.balanceOf(address(sc)), 0);
+    }
+
+    // The recipient/payout order always equals join order after arbitrary pre-start leaves.
+    function testFuzz_LeaveSwapAndPop_MembersConsistent(uint8 leaveSeed) public {
+        uint256 id = _create(8);
+        for (uint256 i; i < 7; ++i) _join(id, i);
+        uint256 who = bound(leaveSeed, 0, 6);
+        vm.prank(u[who]);
+        sc.leave(id);
+        address[] memory m = sc.getMembers(id);
+        assertEq(m.length, 6);
+        for (uint256 i; i < m.length; ++i) {
+            assertEq(sc.getSeat(id, m[i]).slotPlusOne, i + 1, "slot index matches array");
+            assertTrue(m[i] != u[who]);
+        }
+        assertEq(sc.getSeat(id, u[who]).slotPlusOne, 0);
+    }
+}
