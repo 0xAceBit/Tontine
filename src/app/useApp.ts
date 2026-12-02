@@ -3,14 +3,22 @@ import { keccak256, stringToBytes, type Address } from 'viem'
 import { agentIdAbi } from './abi'
 import { NETWORKS, circlesReady, netFor, type Net } from './chains'
 import { shortAddr } from './format'
+import { useViewer } from './viewer'
 
 export type Gate = 'disconnected' | 'wrong-network' | 'not-configured' | 'checking' | 'no-agent' | 'error' | 'ok'
 
 /** Wallet, network and Agent ID state shared by every screen. */
 export function useApp() {
-  const { address, chainId, isConnected, isConnecting } = useAccount()
-  // Without a wallet, read from BNB Smart Chain so pages can be browsed read-only.
-  const net = netFor(chainId) ?? (isConnected ? undefined : NETWORKS[56])
+  const account = useAccount()
+  const viewer = useViewer()
+  const isConnecting = account.isConnecting
+  // A connected wallet wins. Otherwise a pasted viewing address (for a wallet that cannot connect to a website,
+  // such as a Binance Agentic Wallet) is used to read. With neither, pages read from BNB Smart Chain.
+  const walletOn = account.isConnected && Boolean(account.address)
+  const address = walletOn ? account.address : viewer.address
+  const mode: 'wallet' | 'viewer' | 'none' = walletOn ? 'wallet' : viewer.address ? 'viewer' : 'none'
+  const chainId = walletOn ? account.chainId : viewer.address ? viewer.chainId : undefined
+  const net = walletOn ? netFor(account.chainId) : viewer.address ? NETWORKS[viewer.chainId] : NETWORKS[56]
   const agent = net?.agentId
 
   const balance = useReadContract({
@@ -23,7 +31,7 @@ export function useApp() {
   })
 
   let gate: Gate
-  if (!isConnected || !address) gate = 'disconnected'
+  if (!address) gate = 'disconnected'
   else if (!net) gate = 'wrong-network'
   else if (!circlesReady(net)) gate = 'not-configured'
   else if (balance.isLoading) gate = 'checking'
@@ -35,9 +43,11 @@ export function useApp() {
     chainId,
     net: net,
     connecting: isConnecting,
+    /** wallet: a wallet is connected. viewer: a pasted address, actions are handed to the user's own agent. */
+    mode,
     gate,
     holdsAgentId: gate === 'ok',
-    /** True only when a wallet is connected on a configured network and holds an Agent ID. */
+    /** True when the address (connected or viewed) is on a configured network and holds an Agent ID. */
     canAct: gate === 'ok',
     retry: () => void balance.refetch(),
   }

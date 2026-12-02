@@ -14,7 +14,8 @@
     "contracts:build": "forge build",
     "contracts:test": "forge test",
     "mcp": "bun mcp/server.ts",
-    "mcp:test": "bun test mcp/test"
+    "mcp:test": "bun test mcp/test",
+    "brand": "bun scripts/make-brand.ts"
   },
   "dependencies": {
     "@circle-fin/adapter-viem-v2": "^1.19.2",
@@ -52,9 +53,12 @@
     "oxlint": "1.91.0",
     "oxlint-tsgolint": "7.0.2005",
     "postcss": "^8.4.49",
+    "sharp": "^0.35.5",
     "tailwindcss": "^3.4.17",
     "typescript": "~7.0.2",
     "vite": "6.4.6",
     "vite-plugin-node-polyfills": "^0.22.0"
-  }
+  },
+  "license": "MIT",
+  "homepage": "https://www.torntine.space"
 }

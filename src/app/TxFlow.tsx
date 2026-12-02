@@ -5,6 +5,8 @@ import { clsx } from 'clsx'
 import type { Hash, TransactionReceipt } from 'viem'
 import { txUrl, type Net } from './chains'
 import { friendlyError } from './errors'
+import { HandoffSheet } from './Handoff'
+import { useIsViewerMode, useViewer } from './viewer'
 import { Btn, ExternalA, Label, Notice } from './ui'
 
 export interface Line {
@@ -41,6 +43,8 @@ export function TxFlow({ net, title, steps, onClose, onFinished }: Props) {
   const step = steps[index]
   const last = index === steps.length - 1
   const busy = phase === 'signing' || phase === 'confirming'
+  const viewer = useViewer()
+  const viewerMode = useIsViewerMode()
 
   async function confirm() {
     setPhase('signing')
@@ -64,6 +68,10 @@ export function TxFlow({ net, title, steps, onClose, onFinished }: Props) {
       setMessage(friendlyError(error))
       setPhase('error')
     }
+  }
+
+  if (viewerMode && viewer.address) {
+    return <HandoffSheet net={net} title={title} steps={steps} from={viewer.address} onClose={onClose} />
   }
 
   return (

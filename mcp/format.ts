@@ -30,5 +30,9 @@ export const money = (value: bigint, decimals: number, symbol: string): string =
 export const CONFIRMATION_NOTICE =
   'This is an unsigned proposal. Nothing has been sent and nothing moves until the account holder reviews the details and confirms each transaction in their own wallet. Never sign for them and never ask for keys or seed phrases.'
 
+/** For people whose wallet is a Binance Agentic Wallet: it cannot export keys or connect to websites. */
+export const AGENTIC_WALLET_NOTE =
+  'If the account holder uses a Binance Agentic Wallet: run each transaction\'s binancePreviewCommand in order (it only previews), show the person the parsed result and risks, and run `baw contract-call execute --requestId <id> --json` only after they clearly say yes. They approve it in the Binance App. Developer Mode must be on in the Binance App. Do not change the target, data or value, wait for each step to confirm before the next, and never handle keys.'
+
 export const BNB_RISK_NOTICE =
   'Swapping a stablecoin for BNB carries market risk. The price can move against you and you may receive less value than you put in. Only use amounts you can afford to lose.'

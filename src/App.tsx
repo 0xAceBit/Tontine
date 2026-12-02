@@ -4,6 +4,7 @@ import { Gate, SoftGate } from './app/Gate'
 import { HomePage } from './app/HomePage'
 import { JoinEntry, JoinPage } from './app/JoinPage'
 import { LandingPage } from './app/LandingPage'
+import { PrivacyPage, TermsPage } from './app/legal'
 import { MintsPage } from './app/MintsPage'
 import { ProfilePage } from './app/ProfilePage'
 import { Shell } from './app/Shell'
@@ -21,7 +22,7 @@ function NotFound() {
         </Link>
       }
     >
-      That address does not lead anywhere in Tontine.
+      That address does not lead anywhere in Torntine.
     </Empty>
   )
 }
@@ -80,6 +81,8 @@ function AppRoutes({ path, hash }: { path: string; hash: string }) {
 export default function App() {
   const { path, hash } = useLocation()
   if (path === '/') return <LandingPage />
+  if (path === '/terms') return <TermsPage />
+  if (path === '/privacy') return <PrivacyPage />
   return (
     <Shell path={path}>
       <AppRoutes path={path} hash={hash} />

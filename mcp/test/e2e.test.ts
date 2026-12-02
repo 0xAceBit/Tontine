@@ -203,6 +203,11 @@ describe('prepare_contribution', () => {
     if (p.ready) {
       expect(p.transactions.length).toBe(1)
       expect(p.transactions[0]?.simulated).toBe(true)
+      // Hand-off for a Binance Agentic Wallet: a preview-only command, never an execute command.
+      const cmd = p.transactions[0]?.binancePreviewCommand ?? ''
+      expect(cmd.startsWith('baw contract-call preview --binanceChainId 97 --from ')).toBe(true)
+      expect(cmd).not.toContain('execute')
+      expect(JSON.stringify(p)).toContain('agenticWalletNote')
     }
     await write(member, usdc, erc20Abi, 'approve', [circle, 0n])
   }, 60_000)

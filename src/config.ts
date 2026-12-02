@@ -16,7 +16,20 @@ registerChain(bscTestnet.id, BSC_TESTNET_RPC)
 
 export const config = createConfig({
   chains: [bsc, bscTestnet],
-  connectors: [injected()],
+  connectors: [
+    injected(),
+    // In-app browsers of some wallets expose their provider under their own name instead of window.ethereum.
+    injected({
+      target: {
+        id: 'binanceWallet',
+        name: 'Binance Wallet',
+        provider: (w) => {
+          const win = w as unknown as { binancew3w?: { ethereum?: unknown }; BinanceChain?: unknown } | undefined
+          return (win?.binancew3w?.ethereum ?? win?.BinanceChain) as never
+        },
+      },
+    }),
+  ],
   transports: {
     [bsc.id]: http(BSC_RPC),
     [bscTestnet.id]: http(BSC_TESTNET_RPC),

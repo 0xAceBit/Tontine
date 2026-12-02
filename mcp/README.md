@@ -1,6 +1,6 @@
-# Tontine agent tools
+# Torntine agent tools
 
-A small, read-only service that lets a person's own AI agent look at their Tontine circles and
+A small, read-only service that lets a person's own AI agent look at their Torntine circles and
 **propose** transactions. The agent proposes. The person confirms. Always.
 
 ## The promise
@@ -112,3 +112,14 @@ confirmation rule.
   attack. Use a private or protected route in your wallet if it offers one.
 - **Third-party risk.** The RPC endpoint you configure can see which addresses you query. Use one you
   trust.
+
+## Binance Agentic Wallet
+
+If the account holder uses a Binance Agentic Wallet (no key export, no website connection), pair these tools with Binance's own `baw` tool:
+
+1. Call `prepare_contribution` or `prepare_stack`. Each returned transaction has a `binancePreviewCommand`.
+2. Run the commands one at a time, in order. They only **preview**: they parse the transaction and report risks.
+3. Show the person the preview next to Torntine's summary. Run `baw contract-call execute --requestId <id> --json` only after they clearly say yes. They approve it in the Binance App.
+4. Wait for each step to confirm before starting the next. Developer Mode must be on in the Binance App. Never change the target, data or value, and never handle keys.
+
+Torntine's tools never run `baw`, never sign and never send. The person's own agent and the Binance App do the signing step, with the person's confirmation.

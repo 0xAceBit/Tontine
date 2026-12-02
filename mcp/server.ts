@@ -7,7 +7,7 @@ import { ToolError } from './format'
 import { getCircleStatus, getReputation, getUpcomingDues, prepareContribution, prepareStack } from './tools'
 
 /**
- * Tontine agent tools, over stdio.
+ * Torntine agent tools, over stdio.
  *
  * Read-only and stateless. It runs as a local process started by YOUR agent: no network listener, no
  * login, no pairing code, no stored session, no keys. The prepare_* tools return unsigned transaction

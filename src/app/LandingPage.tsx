@@ -1,17 +1,10 @@
 import { useEffect, useMemo, useState, type RefObject } from 'react'
-import { ArrowUpRight, ChevronDown, Menu, X } from 'lucide-react'
-import { clsx } from 'clsx'
-import { Reveal, useCountUp, useScrolled } from './motion'
+import { ArrowUpRight, ChevronDown } from 'lucide-react'
+import { MintAnnouncement } from './MintAnnouncement'
+import { Reveal, useCountUp } from './motion'
+import { useLocation } from './router'
+import { SiteFooter, SiteHeader } from './SiteChrome'
 import { Link } from './ui'
-
-const NAV = [
-  { href: '#how', label: 'How it works' },
-  { href: '#deposit', label: 'Deposit' },
-  { href: '#stack', label: 'Stack' },
-  { href: '#mints', label: 'Mints' },
-  { href: '#security', label: 'Security' },
-  { href: '#faq', label: 'FAQ' },
-]
 
 const STEPS = [
   ['01', 'Hold an Agent ID', 'Circles are built on people, not wallets. Your Agent ID is your membership, your record and the size of your deposit.'],
@@ -32,11 +25,11 @@ const PROMISES = [
   ['No owner, no admin', 'The circle contracts have no owner and no pause switch. Nobody can move a member\u2019s funds.'],
   ['Exact approvals only', 'The contracts reject any approval that is not exactly the amount being used, and it returns to zero afterwards.'],
   ['You pull, nobody pushes', 'Payouts are claimed by the member who is owed them. There are no scheduled debits and no keepers.'],
-  ['No keys, no QR logins', 'Tontine never asks for a private key, a seed phrase or a secret. Your wallet signs everything.'],
+  ['No keys, no QR logins', 'Torntine never asks for a private key, a seed phrase or a secret. Your wallet signs everything.'],
 ] as const
 
 const FAQ = [
-  ['What is an Agent ID?', 'A non-transferable identity token, one per person. Tontine checks that your wallet holds one before you can create, join or pay into a circle. If you do not have one yet, claim it in Binance Wallet first.'],
+  ['What is an Agent ID?', 'A non-transferable identity token, one per person. Torntine checks that your wallet holds one before you can create, join or pay into a circle. If you do not have one yet, claim it in Binance Wallet first.'],
   ['What happens if a member misses a payment?', 'After the grace period anyone can cover the missed payment from that member\u2019s deposit, so the person whose turn it is still gets paid. A miss is recorded against their Agent ID and means a full deposit from then on.'],
   ['Who holds the money?', 'The circle contract holds deposits and payments under fixed rules. No person or company can withdraw them. Each member can only take out what the rules say is theirs.'],
   ['Can I get my deposit back?', 'Yes. Leave before the circle starts and you get it straight back. After it finishes, withdraw whatever remains of your deposit.'],
@@ -46,15 +39,6 @@ const FAQ = [
 function PaidCount() {
   const { ref, value } = useCountUp(4)
   return <span ref={ref}>{value}</span>
-}
-
-function LocalClock() {
-  const [now, setNow] = useState(() => new Date())
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 30_000)
-    return () => window.clearInterval(id)
-  }, [])
-  return <span className="tabular-nums">{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
 }
 
 function Calculator() {
@@ -102,45 +86,16 @@ function Calculator() {
 }
 
 export function LandingPage() {
-  const [open, setOpen] = useState(false)
-  const scrolled = useScrolled()
+  const { hash } = useLocation()
+  // Menu and footer links point here with a #section. Scroll to it, also when arriving from another page.
+  useEffect(() => {
+    if (!hash) return
+    const id = window.setTimeout(() => document.getElementById(hash)?.scrollIntoView({ behavior: 'smooth' }), 50)
+    return () => window.clearTimeout(id)
+  }, [hash])
   return (
     <div className="min-h-dvh bg-[#0A0A0B] font-body text-white selection:bg-[#F2A93B] selection:text-black">
-      <header className={clsx('fixed inset-x-0 top-0 z-30 border-b transition-colors duration-300', scrolled ? 'border-white/10 bg-[#0A0A0B]/80 backdrop-blur' : 'border-transparent')}>
-        <div className="mx-auto flex max-w-6xl items-start justify-between px-5 py-4 md:px-8">
-          <Link to="/" className="font-display text-lg font-semibold tracking-tight">
-            Tontine
-          </Link>
-          <nav aria-label="Main" className="hidden gap-x-10 text-[13px] text-white/80 md:grid md:grid-cols-2">
-            {NAV.map((n) => (
-              <a key={n.href} href={n.href} className="py-0.5 transition-colors hover:text-white focus-visible:text-white">
-                {n.label}
-              </a>
-            ))}
-            <Link to="/app" className="py-0.5 font-semibold text-[#F2A93B]">
-              Open app
-            </Link>
-          </nav>
-          <div className="hidden text-right text-[13px] text-white/70 md:block">
-            BNB Chain <span aria-hidden>{'\u00b7'}</span> <LocalClock />
-          </div>
-          <button type="button" aria-label={open ? 'Close menu' : 'Open menu'} onClick={() => setOpen((v) => !v)} className="grid h-11 w-11 place-items-center rounded-full bg-white/10 md:hidden">
-            {open ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-        </div>
-        {open ? (
-          <nav aria-label="Mobile" className="mx-5 mt-2 rounded-2xl border border-white/10 bg-[#111113]/95 p-2 backdrop-blur md:hidden">
-            {NAV.map((n) => (
-              <a key={n.href} href={n.href} onClick={() => setOpen(false)} className="flex min-h-[48px] items-center px-4 text-sm">
-                {n.label}
-              </a>
-            ))}
-            <Link to="/app" className="flex min-h-[48px] items-center px-4 text-sm font-semibold text-[#F2A93B]">
-              Open app
-            </Link>
-          </nav>
-        ) : null}
-      </header>
+      <SiteHeader />
 
       <main>
         <section className="relative isolate overflow-hidden">
@@ -183,7 +138,9 @@ export function LandingPage() {
           </div>
         </section>
 
-        <section id="how" className="mx-auto max-w-6xl scroll-mt-8 px-5 py-20 md:px-8">
+        <MintAnnouncement />
+
+        <section id="how" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-20 md:px-8">
           <Reveal><p className="text-xs uppercase tracking-[0.16em] text-white/45">How it works</p>
           <h2 className="mt-3 max-w-2xl font-display text-4xl font-semibold tracking-[-0.03em] text-balance md:text-5xl">A circle of people who keep their word.</h2></Reveal>
           <ul className="mt-12 divide-y divide-white/10 border-y border-white/10">
@@ -197,7 +154,7 @@ export function LandingPage() {
           </ul>
         </section>
 
-        <section id="deposit" className="mx-auto max-w-6xl scroll-mt-8 px-5 py-20 md:px-8">
+        <section id="deposit" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-20 md:px-8">
           <Reveal><p className="text-xs uppercase tracking-[0.16em] text-white/45">Deposit</p>
           <h2 className="mt-3 max-w-2xl font-display text-4xl font-semibold tracking-[-0.03em] text-balance md:text-5xl">Your record sets your deposit.</h2></Reveal>
           <p className="mt-4 max-w-2xl text-white/65 text-pretty">
@@ -208,7 +165,7 @@ export function LandingPage() {
           </Reveal>
         </section>
 
-        <section id="stack" className="mx-auto max-w-6xl scroll-mt-8 px-5 py-20 md:px-8">
+        <section id="stack" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-20 md:px-8">
           <Reveal><p className="text-xs uppercase tracking-[0.16em] text-white/45">Stack</p>
           <h2 className="mt-3 max-w-2xl font-display text-4xl font-semibold tracking-[-0.03em] text-balance md:text-5xl">Buy BNB in steps you choose.</h2></Reveal>
           <p className="mt-4 max-w-2xl text-white/65 text-pretty">
@@ -219,21 +176,21 @@ export function LandingPage() {
           </div></Reveal>
         </section>
 
-        <section id="mints" className="mx-auto max-w-6xl scroll-mt-8 px-5 py-20 md:px-8">
+        <section id="mints" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-20 md:px-8">
           <Reveal>
             <p className="text-xs uppercase tracking-[0.16em] text-white/45">Mint tracker</p>
             <h2 className="mt-3 max-w-2xl font-display text-4xl font-semibold tracking-[-0.03em] text-balance md:text-5xl">Never miss a whitelist window.</h2>
             <p className="mt-4 max-w-2xl text-white/65 text-pretty">
-              Keep the dates for upcoming Agent ID mints in one place, with countdowns and calendar reminders. Tracking needs no wallet, and Tontine never builds a mint transaction or asks you to sign for one.
+              Keep the dates for upcoming Agent ID mints in one place, with countdowns and calendar reminders. Tracking needs no wallet, and Torntine never builds a mint transaction or asks you to sign for one.
             </p>
-            <p className="mt-4 max-w-2xl text-sm text-white/50 text-pretty">Mints are run by third parties. Tontine does not vet or endorse them, and NFTs can lose all of their value.</p>
+            <p className="mt-4 max-w-2xl text-sm text-white/50 text-pretty">Mints are run by third parties. Torntine does not vet or endorse them, and NFTs can lose all of their value.</p>
             <Link to="/mints" className="mt-8 inline-flex min-h-[48px] items-center gap-2 rounded-full border border-white/25 px-6 text-sm font-semibold">
               Open the mint tracker <ArrowUpRight className="h-4 w-4" aria-hidden />
             </Link>
           </Reveal>
         </section>
 
-        <section id="security" className="mx-auto max-w-6xl scroll-mt-8 px-5 py-20 md:px-8">
+        <section id="security" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-20 md:px-8">
           <Reveal><p className="text-xs uppercase tracking-[0.16em] text-white/45">Security</p>
           <h2 className="mt-3 max-w-2xl font-display text-4xl font-semibold tracking-[-0.03em] text-balance md:text-5xl">Built so nobody has to be trusted with your funds.</h2></Reveal>
           <ul className="mt-12 grid gap-px overflow-hidden rounded-3xl border border-white/10 bg-white/10 md:grid-cols-2">
@@ -246,7 +203,7 @@ export function LandingPage() {
           </ul>
         </section>
 
-        <section id="faq" className="mx-auto max-w-3xl scroll-mt-8 px-5 py-20 md:px-8">
+        <section id="faq" className="mx-auto max-w-3xl scroll-mt-20 px-5 py-20 md:px-8">
           <Reveal><p className="text-xs uppercase tracking-[0.16em] text-white/45">FAQ</p>
           <h2 className="mt-3 font-display text-4xl font-semibold tracking-[-0.03em] text-balance md:text-5xl">Questions people ask.</h2></Reveal>
           <Reveal className="mt-10 divide-y divide-white/10 border-y border-white/10">
@@ -273,14 +230,7 @@ export function LandingPage() {
         </section>
       </main>
 
-      <footer className="border-t border-white/10">
-        <div className="mx-auto max-w-6xl space-y-3 px-5 py-8 text-xs text-white/45 md:px-8">
-          <p className="text-pretty">
-            Risk warning: swapping into BNB carries market risk and you can lose value. Circles depend on every member keeping to the rules, and a deposit may not cover every missed payment. Nothing here is financial advice.
-          </p>
-          <p>Tontine runs on BNB Smart Chain. Your wallet signs every transaction. We never ask for keys or seed phrases.</p>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   )
 }

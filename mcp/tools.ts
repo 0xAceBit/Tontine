@@ -1,7 +1,7 @@
 import { encodeFunctionData, getAbiItem, isAddress, zeroAddress, type Abi, type AbiEvent, type Address, type Hex } from 'viem'
 import { agentIdAbi, circleAbi, erc20Abi, factoryAbi, registryAbi, vaultAbi } from '../src/app/abi'
 import type { McpConfig } from './config'
-import { BNB_RISK_NOTICE, CONFIRMATION_NOTICE, ToolError, amount, iso, money, safeSymbol } from './format'
+import { AGENTIC_WALLET_NOTE, BNB_RISK_NOTICE, CONFIRMATION_NOTICE, ToolError, amount, iso, money, safeSymbol } from './format'
 import { scanEvent } from './scan'
 
 /*
@@ -74,7 +74,7 @@ async function chainNow(cfg: McpConfig): Promise<number> {
 
 async function requireCircle(cfg: McpConfig, circle: Address): Promise<CircleState> {
   const known = await cfg.client.readContract({ abi: factoryAbi, address: cfg.factory, functionName: 'isCircle', args: [circle] })
-  if (!known) throw new ToolError('not_a_circle', 'That address is not a circle created by the Tontine factory on this network.')
+  if (!known) throw new ToolError('not_a_circle', 'That address is not a circle created by the Torntine factory on this network.')
   return (await cfg.client.readContract({ abi: circleAbi, address: circle, functionName: 'state' })) as unknown as CircleState
 }
 
@@ -249,6 +249,8 @@ const tx = (cfg: McpConfig, from: Address, to: Address, data: Hex, step: number,
   data,
   value: '0',
   simulated,
+  /** For a Binance Agentic Wallet: previews only. Nothing is sent by this command. */
+  binancePreviewCommand: `baw contract-call preview --binanceChainId ${cfg.chainId} --from ${from} --to ${to} --inputData ${data} --json`,
 })
 
 function blocked(reason: string) {
@@ -314,6 +316,7 @@ export async function prepareContribution(cfg: McpConfig, circleInput: unknown, 
     transactions,
     requiresUserConfirmation: true as const,
     notice: CONFIRMATION_NOTICE,
+    agenticWalletNote: AGENTIC_WALLET_NOTE,
   }
 }
 
@@ -358,6 +361,7 @@ export async function prepareStack(cfg: McpConfig, planInput: unknown, slippageI
     requiresUserConfirmation: true as const,
     riskWarning: BNB_RISK_NOTICE,
     notice: CONFIRMATION_NOTICE,
+    agenticWalletNote: AGENTIC_WALLET_NOTE,
   }
 }
 

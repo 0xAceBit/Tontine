@@ -1,11 +1,11 @@
 ---
 name: tontine
-description: Look at a person's Tontine savings circles, reputation and BNB purchase plans, and prepare unsigned transactions for them to review. Use when the person asks what they owe, how a circle is going, or wants to pay a round or run a purchase. Read-only: it never signs or sends.
+description: Look at a person's Torntine savings circles, reputation and BNB purchase plans, and prepare unsigned transactions for them to review. Use when the person asks what they owe, how a circle is going, or wants to pay a round or run a purchase. Read-only: it never signs or sends.
 ---
 
-# Tontine, for a person's own agent
+# Torntine, for a person's own agent
 
-Tontine is a rotating savings circle on BNB Smart Chain where trust belongs to a person's Agent ID.
+Torntine is a rotating savings circle on BNB Smart Chain where trust belongs to a person's Agent ID.
 This skill is **read-only**. You propose; the person confirms in their own wallet.
 
 ## Hard rules
@@ -35,3 +35,14 @@ This skill is **read-only**. You propose; the person confirms in their own walle
 2. If they want to pay, call `prepare_contribution`. If `ready` is false, explain `blockedReason`.
 3. Present the summary. Do not continue until the person says they will confirm in their wallet.
 4. After they confirm, call `get_circle_status` or `get_upcoming_dues` again to check it worked.
+
+## Binance Agentic Wallet
+
+If the account holder uses a Binance Agentic Wallet (no key export, no website connection), pair these tools with Binance's own `baw` tool:
+
+1. Call `prepare_contribution` or `prepare_stack`. Each returned transaction has a `binancePreviewCommand`.
+2. Run the commands one at a time, in order. They only **preview**: they parse the transaction and report risks.
+3. Show the person the preview next to Torntine's summary. Run `baw contract-call execute --requestId <id> --json` only after they clearly say yes. They approve it in the Binance App.
+4. Wait for each step to confirm before starting the next. Developer Mode must be on in the Binance App. Never change the target, data or value, and never handle keys.
+
+Torntine's tools never run `baw`, never sign and never send. The person's own agent and the Binance App do the signing step, with the person's confirmation.

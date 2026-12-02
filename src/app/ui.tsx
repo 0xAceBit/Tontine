@@ -51,7 +51,7 @@ export function Btn({ variant = 'primary', busy, className, children, disabled, 
       disabled={disabled || busy}
       className={clsx(
         'inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-[15px] font-semibold transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50',
-        variant === 'primary' ? 'bg-[#F3F1EC] text-[#0A0A0B] hover:bg-white/[0.05]' : 'border border-white/15 bg-transparent text-[#F3F1EC] hover:bg-white/5',
+        variant === 'primary' ? 'bg-[#F3F1EC] text-[#0A0A0B] hover:bg-white' : 'border border-white/15 bg-transparent text-[#F3F1EC] hover:bg-white/5',
         className,
       )}
     >
@@ -159,12 +159,22 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
 /** Shown on Stack and on every screen that touches BNB or a swap. No returns language. */
 export function RiskBanner() {
   return (
-    <div role="note" className="sticky top-14 z-20 rounded-2xl bg-[#F2A93B]/[0.14] p-3 text-xs leading-relaxed text-[#F5C98A] shadow-sm">
+    <div role="note" className="rounded-2xl bg-[#F2A93B]/[0.14] p-3 text-xs leading-relaxed text-[#F5C98A]">
       <p className="font-semibold">Risk warning</p>
       <p>
         Swapping stablecoins for BNB carries market risk. BNB&apos;s price can fall as well as rise, and you may receive less value than you put in.
         Swaps also carry slippage and network fees. Only use amounts you can afford to lose. This is not financial advice.
       </p>
     </div>
+  )
+}
+
+/** The Torntine mark next to the name. The mark is decorative: the name beside it is the label. */
+export function Brand({ size = 28, className }: { size?: number; className?: string }) {
+  return (
+    <span className={clsx('inline-flex items-center gap-2.5', className)}>
+      <img src="/logo.svg" width={size} height={size} alt="" className="shrink-0" />
+      <span>Torntine</span>
+    </span>
   )
 }

@@ -18,8 +18,10 @@ contract DeployCircles is Script {
     address internal constant USDC = 0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d;
     /// @notice USDT on BNB Smart Chain (18 decimals).
     address internal constant USDT = 0x55d398326f99059fF775485246999027B3197955;
-    /// @notice Minimum circle size that earns reputation credit (documented recommendation: 5).
-    uint8 internal constant MIN_CREDIT_MEMBERS = 5;
+    /// @notice Minimum circle size that earns reputation credit. Chosen: 2 (every circle earns credit).
+    /// @dev The smallest circle has 3 members and the registry accepts 3..12, so "2" is deployed as 3,
+    /// which has exactly the same effect: all circles earn credit.
+    uint8 internal constant MIN_CREDIT_MEMBERS = 3;
 
     /// @notice Deploys registry and factory and checks the wiring.
     function run() external returns (ReputationRegistry registry, CircleFactory factory) {

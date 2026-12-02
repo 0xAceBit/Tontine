@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useReadContracts, useWriteContract } from 'wagmi'
+import { useReadContracts } from 'wagmi'
 import { formatEther, type Address } from 'viem'
 import { erc20Abi, vaultAbi } from './abi'
 import { Activity } from './Activity'
@@ -11,6 +11,7 @@ import { TxFlow, type FlowStep } from './TxFlow'
 import { useApp } from './useApp'
 import { useToken } from './useToken'
 import { Btn, Card, Empty, Field, Label, Loading, Notice, RiskBanner, inputClass } from './ui'
+import { useWriter } from './writer'
 
 const HOUR = 3600
 
@@ -18,7 +19,7 @@ export function StackPage() {
   const app = useApp()
   const net = app.net
   const me = app.address
-  const { writeContractAsync } = useWriteContract()
+  const writeContractAsync = useWriter()
   const [tokenIdx, setTokenIdx] = useState(0)
   const [budget, setBudget] = useState('100')
   const [perBuy, setPerBuy] = useState('20')
@@ -79,7 +80,7 @@ export function StackPage() {
         title: `Approve exactly ${fmtAmount(total, decimals)} ${token.symbol}`,
         lines: [
           { label: 'Funds that move', value: 'None yet. This only sets an allowance.', kind: 'info' },
-          { label: 'Allowance set', value: `${fmtAmount(total, decimals)} ${token.symbol} for the Tontine vault`, kind: 'out' },
+          { label: 'Allowance set', value: `${fmtAmount(total, decimals)} ${token.symbol} for the Torntine vault`, kind: 'out' },
           { label: 'After use', value: 'The allowance returns to zero. It is never unlimited.', kind: 'info' },
         ],
         run: () => writeContractAsync({ abi: erc20Abi, address: token.address, functionName: 'approve', args: [vaultNet.vault, total], chainId: net?.chainId }),
@@ -89,7 +90,7 @@ export function StackPage() {
       title: 'Create plan and deposit budget',
       lines: [
         { label: 'Leaves your wallet', value: `${fmtAmount(total, decimals)} ${token.symbol}`, kind: 'out' },
-        { label: 'Goes to', value: `The Tontine vault (${shortAddr(vaultNet.vault)}), held for your plan only`, kind: 'info' },
+        { label: 'Goes to', value: `The Torntine vault (${shortAddr(vaultNet.vault)}), held for your plan only`, kind: 'info' },
         { label: 'You can take it back', value: 'Any time, whatever is unspent, with one tap', kind: 'in' },
         { label: 'Each buy', value: `${fmtAmount(per, decimals)} ${token.symbol} into BNB, only when you sign`, kind: 'info' },
         { label: 'Wait between buys', value: waitHours === 0 ? 'None' : fmtDuration(waitHours * HOUR), kind: 'info' },

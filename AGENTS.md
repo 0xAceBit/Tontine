@@ -1,4 +1,4 @@
-# Tontine
+# Torntine
 
 Project memory for agents and developers.
 
@@ -46,8 +46,33 @@ Rotating savings circles on BNB Smart Chain (mainnet 56, testnet 97) with trust 
 
 ## Pending
 
-- App name is Tontine (renamed from StackY; contract `StackVault` keeps its name, the legacy `StackyCircle` history is left as is). Dark editorial theme throughout, reveal-on-scroll in `src/app/motion.tsx`, Mints tracker page `/mints` (no wallet, no transactions, optional `VITE_MINT_FEED_URL`).
+- App name is Torntine (renamed from StackY; contract `StackVault` keeps its name, the legacy `StackyCircle` history is left as is). Dark editorial theme throughout, reveal-on-scroll in `src/app/motion.tsx`, Mints tracker page `/mints` (no wallet, no transactions, optional `VITE_MINT_FEED_URL`).
 - `mcp/`: read-only agent tools over stdio (get_upcoming_dues, get_circle_status, get_reputation, prepare_contribution, prepare_stack). No signer, no sessions; `bun run mcp:test` runs an end-to-end test on a local anvil chain. Proposals are unsigned and need the person's own confirmation.
 - Frontend done in `src/app/` (Vite + React + wagmi + viem, pages: Home, Create, Join, Circle, Profile, Stack). Not yet exercised against deployed contracts. Moving to Next.js later means moving these files into an app folder. Refund card for the vault lives on the Stack page.
 - Deployed addresses go here once deployed (none yet). Deploying and BscScan verification are done by the owner, not by Arc Studio.
 - Independent third-party audit before mainnet.
+
+## Mainnet contracts (chain 56, deployed Nov 28 2026)
+- ReputationRegistry 0xf10a842037c61c894Febc5cE8FC97ffAd4531A68 (block 136211478)
+- CircleFactory 0x36A9BcF687899a82BAe5DE66F0F9e985349fE637 (block 136211478)
+- StackVault 0xDc54783B854A029F7E3a8e78C48b799D6a4Cd3c8 (block 136211607)
+- Settings: minimum circle size for credit 3; tiers 10000/7500/5000/3000/1500 bps. No owner, no admin.
+- Local `.env.local` carries the VITE_*_56 and VITE_*_97 addresses. The public site was NOT rebuilt with the mainnet addresses yet (waiting for the testnet rehearsal).
+
+## Binance Agentic Wallet support
+- Keys cannot be exported and a website cannot connect to an Agentic Wallet. The app has a view-only mode (paste an address, stored in session storage only) and hands each action to the user's own agent as plain calldata plus a `baw contract-call preview` command (`src/app/viewer.ts`, `writer.ts`, `Handoff.tsx`). No key derivation, login, QR or pairing code in this project.
+- `mcp/` prepare tools add `binancePreviewCommand` and an `agenticWalletNote`.
+
+## Tontine Genesis NFT
+- `contracts/TontineGenesis.sol`: 50 pieces (1-25 Founding, 26-50 Early), free mint (gas only), Agent ID holders, one per wallet via `mintedId`, tradable, art on chain, no owner or admin. Deployed on mainnet at 0x6b3d66bF55d2A8A6D4DF12342eeAA9102e01cD14 (29 Nov 2026, opened immediately, no end; verification submitted) and on testnet at 0xcc9a44947c74f51d8e5f99defa3072e383fa315a. `VITE_GENESIS_56` / `VITE_GENESIS_97` are in `.env.local`; the Mints page card (`src/app/Genesis.tsx`) uses them.
+- Tests: `contracts/test/v5/`. Deploy scripts: `DeployGenesis.s.sol`, `DeployGenesisTestnet.s.sol`.
+
+## Tontine Genesis II NFT
+- `contracts/TontineGenesisII.sol`: 200 pieces, free mint (gas only), Agent ID holders, one per wallet via `mintedId`, tradable, art on chain, no owner or admin. Proof based: `mintWithCircle(circle)` (current member of a factory circle) or `mintWithPlan(planId)` (owner of a StackVault plan with a completed purchase). The eligibility text is in the contract NatSpec, `description()` and all metadata.
+- Deployed on mainnet at 0xa231054Eac13BdB132924a3EdaC948a5297a0702 (30 Nov 2026, block 136584604, opened immediately, no end). `VITE_GENESIS2_56` is in `.env.local`; the card is `src/app/GenesisII.tsx`, shown beside `Genesis.tsx` on `/mints`.
+- Tests: `contracts/test/v6/`. Deploy scripts: `DeployGenesisII.s.sol`, `DeployGenesisIITestnet.s.sol` (needs `GENESIS_VAULT`).
+
+## Brand and Boltbook strip
+- The product name is Torntine (it matches the live domain torntine.space). The two NFT collections keep their immutable on-chain names, Tontine Genesis and Tontine Genesis II, so the Mints cards show those exact names. Env variable names (TONTINE_*) and saved-data keys (tontine:*) were not renamed.
+- `src/app/boltbook.ts` + `BoltbookTicker.tsx`: moving news strip on /mints fed by Boltbook's public read API (`/api/v1/alpha/calendar?kind=mint` and `/api/v1/alpha?limit=30`), shown between the Genesis cards and the third-party warning. Text only, links only to boltbook.fun.
+

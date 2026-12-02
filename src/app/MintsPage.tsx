@@ -9,6 +9,9 @@ import { buildIcs, feedUrl, loadMints, nextEvent, phaseOf, safeUrl, saveMints, u
 import { Reveal } from './motion'
 import { useNow } from './useCircle'
 import { Btn, Card, Empty, ErrorBox, ExternalA, Field, Label, Loading, Notice, inputClass } from './ui'
+import { GenesisCard } from './Genesis'
+import { GenesisIICard } from './GenesisII'
+import { BoltbookTicker } from './BoltbookTicker'
 
 const nftAbi = parseAbi(['function name() view returns (string)', 'function symbol() view returns (string)', 'function totalSupply() view returns (uint256)'])
 const MAINNET = NETWORKS[56]
@@ -224,9 +227,16 @@ export function MintsPage() {
         <p className="mt-1 text-sm text-[#9B9BA1] text-pretty">Keep dates for Agent ID mints in one place, with countdowns and calendar reminders. No wallet is needed to track.</p>
       </Reveal>
 
+      <div className="grid gap-4 md:grid-cols-2">
+        <GenesisCard />
+        <GenesisIICard />
+      </div>
+
+      <BoltbookTicker />
+
       <Notice tone="warn" title="Third-party projects. Read before you act.">
-        Tontine does not run, list, vet or endorse any of these mints. It only tracks the dates you add{feedUrl() ? ' and a feed you configured' : ''}, and it never builds a mint transaction or asks you to
-        sign anything. Verify the project and contract yourself. NFTs can lose all of their value. Never sign a message or approval you do not understand, and never share a key or seed phrase.
+        Torntine does not run, list, vet or endorse any of these mints. It only tracks the dates you add{feedUrl() ? ' and a feed you configured' : ''}, and for these third-party mints it never builds a transaction or asks you to
+        sign anything. The only mints you can make here are Tontine Genesis and Tontine Genesis II, above, Torntine’s own free collections. Verify the project and contract yourself. NFTs can lose all of their value. Never sign a message or approval you do not understand, and never share a key or seed phrase.
       </Notice>
 
       <Reveal>

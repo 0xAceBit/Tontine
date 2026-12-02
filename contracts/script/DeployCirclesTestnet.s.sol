@@ -28,7 +28,7 @@ contract DeployCirclesTestnet is Script {
         MockStable usdc = new MockStable();
         MockStable usdt = new MockStable();
         address predictedFactory = vm.computeCreateAddress(deployer, vm.getNonce(deployer) + 1);
-        ReputationRegistry registry = new ReputationRegistry(predictedFactory, tiers, 5);
+        ReputationRegistry registry = new ReputationRegistry(predictedFactory, tiers, 3);
         CircleFactory factory = new CircleFactory(address(agent), address(registry), address(usdc), address(usdt));
         vm.stopBroadcast();
 

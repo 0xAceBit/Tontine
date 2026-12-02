@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { useWriteContract } from 'wagmi'
 import type { Address } from 'viem'
 import type { Net } from './chains'
 import { fmtAmount } from './format'
@@ -7,6 +6,7 @@ import { claimStep, contributeSteps, coverStep, finalizeStep, leaveStep, repaySt
 import { TxFlow, type FlowStep } from './TxFlow'
 import { useNow, type CircleData } from './useCircle'
 import { Btn, Card, Label, Notice } from './ui'
+import { useWriter } from './writer'
 
 interface Props {
   net: Net
@@ -17,7 +17,7 @@ interface Props {
 
 /** Contextual actions. Each one opens a review sheet that lists exactly what moves before the wallet prompt. */
 export function CircleActions({ net, circle, me, data }: Props) {
-  const { writeContractAsync } = useWriteContract()
+  const writeContractAsync = useWriter()
   const now = useNow()
   const [flow, setFlow] = useState<{ title: string; steps: FlowStep[] } | undefined>()
   const { info, mine, roundInfos, memberStatuses, members, token, topUpDue } = data

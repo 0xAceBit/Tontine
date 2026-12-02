@@ -102,7 +102,7 @@ export function useMintFeed() {
         if (!res.ok) throw new Error(`The feed answered with status ${res.status}.`)
         const body: unknown = await res.json()
         const list = Array.isArray(body) ? body : body && typeof body === 'object' ? ((body as Record<string, unknown>).items ?? (body as Record<string, unknown>).projects) : undefined
-        if (!Array.isArray(list)) throw new Error('The feed is not in a format Tontine understands.')
+        if (!Array.isArray(list)) throw new Error('The feed is not in a format Torntine understands.')
         const items = list.slice(0, 100).flatMap((it, i) => (it && typeof it === 'object' ? [sanitizeMint(it as Record<string, unknown>, 'feed', i)] : [])).filter((m): m is Mint => Boolean(m))
         setState({ items, loading: false, fetchedAt: Math.floor(Date.now() / 1000) })
       })
@@ -145,7 +145,7 @@ export function buildIcs(m: Mint): string {
   const events: Array<{ at: number; end: number; title: string }> = []
   if (m.whitelistOpens !== undefined) events.push({ at: m.whitelistOpens, end: m.whitelistCloses ?? m.whitelistOpens + 3600, title: `${m.name}: whitelist` })
   if (m.mintStarts !== undefined) events.push({ at: m.mintStarts, end: m.mintStarts + 3600, title: `${m.name}: mint starts` })
-  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Tontine//Mint tracker//EN', 'CALSCALE:GREGORIAN']
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Torntine//Mint tracker//EN', 'CALSCALE:GREGORIAN']
   events.forEach((e, i) => {
     lines.push(
       'BEGIN:VEVENT',

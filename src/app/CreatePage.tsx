@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useReadContracts, useWriteContract } from 'wagmi'
+import { useReadContracts } from 'wagmi'
 import { keccak256, parseEventLogs, type Address } from 'viem'
 import { factoryAbi, registryAbi } from './abi'
 import { circlesReady } from './chains'
@@ -10,6 +10,7 @@ import { useApp } from './useApp'
 import { useToken } from './useToken'
 import { Btn, Card, Field, Label, Notice, inputClass } from './ui'
 import { saveInvite } from './invites'
+import { useWriter } from './writer'
 
 const DAY = 86400
 /** Planned tier table, shown until the registry can be read. */
@@ -18,7 +19,7 @@ const DEFAULT_TIERS = [10000, 7500, 5000, 3000, 1500]
 export function CreatePage() {
   const app = useApp()
   const net = app.net
-  const { writeContractAsync } = useWriteContract()
+  const writeContractAsync = useWriter()
   const [tokenIdx, setTokenIdx] = useState(0)
   const [amount, setAmount] = useState('50')
   const [members, setMembers] = useState(5)
@@ -59,7 +60,7 @@ export function CreatePage() {
       lines: [
         { label: 'Funds that move', value: 'None. This only creates the circle.', kind: 'info' },
         { label: 'Network fee', value: 'Paid in BNB to the network', kind: 'out' },
-        { label: 'Contract', value: 'New Circle created by the Tontine factory', kind: 'info' },
+        { label: 'Contract', value: 'New Circle created by the Torntine factory', kind: 'info' },
         { label: 'Each member pays', value: `${fmtAmount(contribution, decimals)} ${token.symbol} per round`, kind: 'info' },
         { label: 'Members / rounds', value: `${members} members, ${members} rounds of ${fmtDuration(roundDays * DAY)}`, kind: 'info' },
         { label: 'Access', value: priv ? 'Invite link or code only' : 'Anyone with the circle address', kind: 'info' },

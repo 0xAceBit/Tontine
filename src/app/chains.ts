@@ -24,6 +24,10 @@ export interface Net {
   factory?: Address
   registry?: Address
   vault?: Address
+  /** Tontine Genesis NFT collection. */
+  genesis?: Address
+  /** Tontine Genesis II collection. */
+  genesis2?: Address
   router?: Address
   wbnb?: Address
   tokens: Token[]
@@ -58,6 +62,8 @@ export const NETWORKS: Record<number, Net> = {
     factory: env('VITE_FACTORY_56'),
     registry: env('VITE_REGISTRY_56'),
     vault: env('VITE_VAULT_56'),
+    genesis: env('VITE_GENESIS_56'),
+    genesis2: env('VITE_GENESIS2_56'),
     router: env('VITE_ROUTER_56') ?? MAINNET.router,
     wbnb: MAINNET.wbnb,
     tokens: tokens(MAINNET.usdc, MAINNET.usdt),
@@ -72,6 +78,8 @@ export const NETWORKS: Record<number, Net> = {
     factory: env('VITE_FACTORY_97'),
     registry: env('VITE_REGISTRY_97'),
     vault: env('VITE_VAULT_97'),
+    genesis: env('VITE_GENESIS_97'),
+    genesis2: env('VITE_GENESIS2_97'),
     router: env('VITE_ROUTER_97'),
     wbnb: env('VITE_WBNB_97'),
     tokens: tokens(env('VITE_USDC_97'), env('VITE_USDT_97')),

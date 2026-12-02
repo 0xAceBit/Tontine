@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { useWriteContract } from 'wagmi'
 import { isAddress, type Address } from 'viem'
 import { addressUrl } from './chains'
 import { fmtAmount, fmtDuration, isCode, shortAddr } from './format'
@@ -10,6 +9,7 @@ import { TxFlow, type FlowStep } from './TxFlow'
 import { useApp } from './useApp'
 import { useCircle } from './useCircle'
 import { Btn, Card, Empty, ErrorBox, ExternalA, Field, Label, Link, Loading, Notice, Stat, inputClass } from './ui'
+import { useWriter } from './writer'
 
 /** Parses a pasted invite link or a bare circle address, returning the circle and any code. */
 export function parseInvite(text: string): { circle?: string; code?: string } {
@@ -47,7 +47,7 @@ export function JoinPage({ circle, hash }: { circle: string; hash: string }) {
   const valid = isAddress(circle)
   const addr = valid ? (circle) : undefined
   const data = useCircle(net, addr, app.address)
-  const { writeContractAsync } = useWriteContract()
+  const writeContractAsync = useWriter()
   const [typed, setTyped] = useState('')
   const [flow, setFlow] = useState<FlowStep[] | undefined>()
   const { info, mine, token, requiredBond } = data

@@ -1,0 +1,33 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+.next/
+
+# Private settings and keys: never commit these
+.env
+.env.*
+!.env.example
+.circle/
+recovery_file*
+*.pem
+*.keystore
+
+# Foundry build output and caches
+contracts/out/
+contracts/cache/
+out/
+
+# Deploy dry runs (real deploy logs in broadcast/ are kept)
+broadcast/**/dry-run/
+
+# Local logs written by the preview
+traces.jsonl
+console.jsonl
+
+# Local working plans
+arc-studio-plans/
+
+# Editor and system files
+.DS_Store
+*.log

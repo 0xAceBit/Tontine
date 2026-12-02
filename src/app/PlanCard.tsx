@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { usePublicClient, useReadContracts, useWriteContract } from 'wagmi'
+import { usePublicClient, useReadContracts } from 'wagmi'
 import { formatEther, type Address } from 'viem'
 import { routerAbi, vaultAbi } from './abi'
 import type { Net } from './chains'
@@ -9,6 +9,7 @@ import type { FlowStep } from './TxFlow'
 import { TxFlow } from './TxFlow'
 import { nowSec, useNow } from './useCircle'
 import { Btn, Card, Label, Notice, Stat } from './ui'
+import { useWriter } from './writer'
 
 interface Props {
   net: Net & { vault: Address; router: Address; wbnb: Address }
@@ -19,7 +20,7 @@ interface Props {
 
 /** One plan with its signed-each-time "Buy BNB now" button. */
 export function PlanCard({ net, planId, me, symbols }: Props) {
-  const { writeContractAsync } = useWriteContract()
+  const writeContractAsync = useWriter()
   const client = usePublicClient({ chainId: net.chainId })
   const now = useNow()
   const [slip, setSlip] = useState<number | undefined>()

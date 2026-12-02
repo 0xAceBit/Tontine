@@ -3,8 +3,15 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 
+/** Social previews need absolute URLs. Set VITE_SITE_URL to your own domain when you have one. */
+const SITE_URL = (process.env.VITE_SITE_URL || 'https://www.torntine.space').replace(/\/+$/, '')
+
 export default defineConfig({
-  plugins: [react(), nodePolyfills()],
+  plugins: [
+    react(),
+    nodePolyfills(),
+    { name: 'site-url', transformIndexHtml: (html: string) => html.replaceAll('%SITE_URL%', SITE_URL) },
+  ],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
