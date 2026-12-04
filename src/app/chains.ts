@@ -28,6 +28,8 @@ export interface Net {
   genesis?: Address
   /** Tontine Genesis II collection. */
   genesis2?: Address
+  /** Toolz collection. */
+  toolz?: Address
   router?: Address
   wbnb?: Address
   tokens: Token[]
@@ -64,6 +66,7 @@ export const NETWORKS: Record<number, Net> = {
     vault: env('VITE_VAULT_56'),
     genesis: env('VITE_GENESIS_56'),
     genesis2: env('VITE_GENESIS2_56'),
+    toolz: env('VITE_TOOLZ_56'),
     router: env('VITE_ROUTER_56') ?? MAINNET.router,
     wbnb: MAINNET.wbnb,
     tokens: tokens(MAINNET.usdc, MAINNET.usdt),
@@ -80,6 +83,7 @@ export const NETWORKS: Record<number, Net> = {
     vault: env('VITE_VAULT_97'),
     genesis: env('VITE_GENESIS_97'),
     genesis2: env('VITE_GENESIS2_97'),
+    toolz: env('VITE_TOOLZ_97'),
     router: env('VITE_ROUTER_97'),
     wbnb: env('VITE_WBNB_97'),
     tokens: tokens(env('VITE_USDC_97'), env('VITE_USDT_97')),

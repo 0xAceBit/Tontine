@@ -15,7 +15,9 @@
     "contracts:test": "forge test",
     "mcp": "bun mcp/server.ts",
     "mcp:test": "bun test mcp/test",
-    "brand": "bun scripts/make-brand.ts"
+    "brand": "bun scripts/make-brand.ts",
+    "toolz:art": "bun scripts/make-toolz-art.ts",
+    "toolz:image": "bun scripts/make-toolz-image.ts"
   },
   "dependencies": {
     "@circle-fin/adapter-viem-v2": "^1.19.2",

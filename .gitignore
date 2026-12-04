@@ -31,3 +31,7 @@ arc-studio-plans/
 # Editor and system files
 .DS_Store
 *.log
+
+# Verification helper files made for BscScan uploads
+verify/
+toolz-standard-input.json

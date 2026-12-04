@@ -78,6 +78,7 @@ All optional. Contract addresses are never guessed: a network without them shows
 | `VITE_VAULT_56`, `VITE_VAULT_97` | Deployed StackVault on mainnet and testnet (the Stack page needs it) |
 | `VITE_GENESIS_56`, `VITE_GENESIS_97` | Deployed Tontine Genesis NFT collection on mainnet and testnet (the Mints page shows the mint card once set) |
 | `VITE_GENESIS2_56`, `VITE_GENESIS2_97` | Deployed Tontine Genesis II collection on mainnet and testnet (shown beside the first collection on the Mints page) |
+| `VITE_TOOLZ_56`, `VITE_TOOLZ_97` | Deployed Toolz collection on mainnet and testnet (the Mints page shows the Toolz card once set) |
 | `VITE_DEPLOY_BLOCK_56`, `VITE_DEPLOY_BLOCK_97` | Block the contracts were deployed at, so activity scans start there instead of a recent window |
 | `VITE_AGENT_ID_97`, `VITE_USDC_97`, `VITE_USDT_97`, `VITE_ROUTER_97`, `VITE_WBNB_97` | Testnet-only addresses (mock contracts) |
 | `VITE_ROUTER_56` | Optional override of the built-in mainnet swap router |
@@ -210,6 +211,12 @@ forge verify-contract <GENESIS2> contracts/TontineGenesisII.sol:TontineGenesisII
 
 The circle bar is low on purpose: a person can make a small circle, join, mint and leave. Tests are in `contracts/test/v6/`.
 
+## Toolz NFT
+
+A third free collection of 66 NFTs for wallets that are using Torntine, minted on the Mints page. No Agent ID is needed. A wallet qualifies with one of two proofs: it currently owns a Stack plan, or it is currently a member of a Torntine circle (opening a circle counts only if the same wallet also joins it). One NFT per wallet, you pay only network gas, and the pieces are tradable. The picture is stored inside the contract (a 512 px image, prepared with `bun run toolz:image`). Torntine intends to give holders access to premium features and AI tools as they are added; this is planned, not guaranteed, and access follows whoever holds the piece. The contract has no owner or admin.
+
+Step-by-step deploy, verification and website switch-on: `docs/deploy-toolz.md`. Tests are in `contracts/test/v7/`. The bar is low on purpose, so the 66 pieces can be taken by wallets that use Torntine only lightly, and this contract has not had an independent audit.
+
 ## Boltbook news strip
 
 The Mints page shows a moving strip of live and upcoming mints and new NFT projects from Boltbook (boltbook.fun), a third-party site. The browser reads Boltbook's public lists directly (no key, no account, no server of ours). Each entry is cut down to plain text, labelled as third-party and not endorsed, and links only to Boltbook's own pages. It refreshes once a minute, pauses on hover or with the Pause button, and stops moving for visitors who ask for reduced motion. It never builds a transaction. Code: `src/app/boltbook.ts` and `src/app/BoltbookTicker.tsx`.
@@ -236,6 +243,8 @@ BNB Smart Chain testnet (97), mock contracts for rehearsal only: Agent ID `0xf10
 - `legacy/`: the earlier single-contract version, kept as text for reference only (not compiled)
 
 Tontine Genesis II (mainnet): [0xa231054Eac13BdB132924a3EdaC948a5297a0702](https://bscscan.com/address/0xa231054Eac13BdB132924a3EdaC948a5297a0702) (200 pieces, deployed 30 Nov 2026 in block 136584604, open immediately, no end; verified on BscScan).
+
+Toolz (mainnet): [0xA4f127Bf55a5107cb933d669911B70c7E13a1e11](https://bscscan.com/address/0xA4f127Bf55a5107cb933d669911B70c7E13a1e11) (66 pieces, deployed 4 Dec 2026, open immediately, no end; verified on BscScan; picture stored onchain).
 
 ## License
 
