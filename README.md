@@ -244,6 +244,8 @@ BNB Smart Chain testnet (97), mock contracts for rehearsal only: Agent ID `0xf10
 
 Tontine Genesis II (mainnet): [0xa231054Eac13BdB132924a3EdaC948a5297a0702](https://bscscan.com/address/0xa231054Eac13BdB132924a3EdaC948a5297a0702) (200 pieces, deployed 30 Nov 2026 in block 136584604, open immediately, no end; verified on BscScan).
 
+Toolz (mainnet): [0xA4f127Bf55a5107cb933d669911B70c7E13a1e11](https://bscscan.com/address/0xA4f127Bf55a5107cb933d669911B70c7E13a1e11) (66 pieces, deployed 4 Dec 2026, open immediately, no end; verified on BscScan; picture stored onchain).
+
 ## License
 
 The code in this repository is open source under the [MIT License](LICENSE). The smart contracts carry the same license in their source headers.
