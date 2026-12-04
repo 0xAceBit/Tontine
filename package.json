@@ -17,6 +17,7 @@
     "mcp": "bun mcp/server.ts",
     "mcp:test": "bun test mcp/test",
     "brand": "bun scripts/make-brand.ts",
+    "favicons": "bun scripts/make-favicons.ts",
     "toolz:art": "bun scripts/make-toolz-art.ts",
     "toolz:image": "bun scripts/make-toolz-image.ts"
   },
