@@ -11,6 +11,7 @@ import { useNow } from './useCircle'
 import { Btn, Card, Empty, ErrorBox, ExternalA, Field, Label, Loading, Notice, inputClass } from './ui'
 import { GenesisCard } from './Genesis'
 import { GenesisIICard } from './GenesisII'
+import { ToolzCard } from './Toolz'
 import { BoltbookTicker } from './BoltbookTicker'
 
 const nftAbi = parseAbi(['function name() view returns (string)', 'function symbol() view returns (string)', 'function totalSupply() view returns (uint256)'])
@@ -230,13 +231,14 @@ export function MintsPage() {
       <div className="grid gap-4 md:grid-cols-2">
         <GenesisCard />
         <GenesisIICard />
+        <ToolzCard />
       </div>
 
       <BoltbookTicker />
 
       <Notice tone="warn" title="Third-party projects. Read before you act.">
         Torntine does not run, list, vet or endorse any of these mints. It only tracks the dates you add{feedUrl() ? ' and a feed you configured' : ''}, and for these third-party mints it never builds a transaction or asks you to
-        sign anything. The only mints you can make here are Tontine Genesis and Tontine Genesis II, above, Torntine’s own free collections. Verify the project and contract yourself. NFTs can lose all of their value. Never sign a message or approval you do not understand, and never share a key or seed phrase.
+        sign anything. The only mints you can make here are Tontine Genesis, Tontine Genesis II and Toolz, above, Torntine’s own free collections. Verify the project and contract yourself. NFTs can lose all of their value. Never sign a message or approval you do not understand, and never share a key or seed phrase.
       </Notice>
 
       <Reveal>

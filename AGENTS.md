@@ -72,6 +72,12 @@ Rotating savings circles on BNB Smart Chain (mainnet 56, testnet 97) with trust 
 - Deployed on mainnet at 0xa231054Eac13BdB132924a3EdaC948a5297a0702 (30 Nov 2026, block 136584604, opened immediately, no end). `VITE_GENESIS2_56` is in `.env.local`; the card is `src/app/GenesisII.tsx`, shown beside `Genesis.tsx` on `/mints`.
 - Tests: `contracts/test/v6/`. Deploy scripts: `DeployGenesisII.s.sol`, `DeployGenesisIITestnet.s.sol` (needs `GENESIS_VAULT`).
 
+## Toolz NFT
+- `contracts/Toolz.sol`: 66 pieces, free mint (gas only), name Toolz, symbol TOOLZ. No Agent ID gate. Proof based: `mintWithCircle(circle)` (current member of a factory circle) or `mintWithPlan(planId)` (owner of ANY StackVault plan, no purchase needed). One per wallet via `mintedId`, tradable, no owner or admin. The picture is stored onchain: the constructor takes the image bytes plus mime and writes them as runtime code of data contracts (`ToolzImageChunk`, 24000 bytes each, max 32000 total). `hasAccess(address)` = holds a piece, for the planned premium features and AI tools (planned, not guaranteed; follows the holder).
+- Image: `bun run toolz:image` turns `assets/toolz-original.png` into `assets/toolz.webp` (512 px, at most 24000 bytes). Deploy scripts read `assets/toolz.webp` (`fs_permissions` in `foundry.toml`). The sandbox copy of the repo had no real artwork (the attachment never reached it), so the owner runs the image step.
+- Deploy scripts: `DeployToolz.s.sol`, `DeployToolzTestnet.s.sol` (needs `TOOLZ_VAULT`). Guide: `docs/deploy-toolz.md`. Tests: `contracts/test/v7/`. Card: `src/app/Toolz.tsx`, env `VITE_TOOLZ_56` / `VITE_TOOLZ_97`.
+- Reviewed with automated security review and Slither (no High or Medium findings). Known, accepted: eligibility is current membership or plan ownership only (creators who never joined, and former members, cannot use the circle route); low bar is farmable. Deployed address: none yet.
+
 ## Brand and Boltbook strip
 - The product name is Torntine (it matches the live domain torntine.space). The two NFT collections keep their immutable on-chain names, Tontine Genesis and Tontine Genesis II, so the Mints cards show those exact names. Env variable names (TONTINE_*) and saved-data keys (tontine:*) were not renamed.
 - `src/app/boltbook.ts` + `BoltbookTicker.tsx`: moving news strip on /mints fed by Boltbook's public read API (`/api/v1/alpha/calendar?kind=mint` and `/api/v1/alpha?limit=30`), shown between the Genesis cards and the third-party warning. Text only, links only to boltbook.fun.

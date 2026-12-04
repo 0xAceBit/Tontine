@@ -85,6 +85,15 @@ export const TERMS: LegalDoc = {
       ],
     },
     {
+      id: 'toolz',
+      title: 'Toolz NFT',
+      body: [
+        'Toolz is a third collection of 66 NFTs on the Mints page. It is free to mint: you pay only the network fee. A wallet can mint one piece if it shows one of two proofs: it currently owns a Stack plan, or it is currently a member of a Torntine circle. Opening a circle counts only if the same wallet also joins it. No Agent ID is needed. Each wallet can mint once while pieces last, first come first served. Torntine sets no price and sells nothing.',
+        'The contract checks the proof once, when you mint. Because a plan or a small circle can be created cheaply, meeting the bar is easy, and we do not promise that holders of a piece have made any particular use of Torntine. The picture is stored inside the contract. The contract has no owner, so nobody, including us, can change the rules, change a piece, recall it, or move it for you.',
+        'Torntine intends to give Toolz holders access to premium features and AI tools as they are added. That access is planned, not guaranteed: nothing is promised about what, when or whether, and features may be changed or withdrawn. Access follows whoever holds the piece at the time, so if you transfer or sell it, access goes with it. Holding a piece promises no price or outcome and it may be worth nothing. A mint cannot be undone, so check the contract address on this site against BscScan before you mint.',
+      ],
+    },
+    {
       id: 'risks',
       title: 'Risks you accept',
       body: [
