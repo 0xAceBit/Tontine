@@ -12,20 +12,16 @@ Everything below runs on your own computer with your own wallet. Mainnet transac
 - A BscScan API key in `ETHERSCAN_API_KEY` (for verifying).
 - Your original Toolz artwork (the golden spiral and cauldron picture).
 
-## 1. Prepare the picture
+## 1. The picture (already included)
 
-Save the original artwork as `assets/toolz-original.png`, then run:
+The branch already contains finished artwork: `assets/toolz.webp` (512 px, under 24,000 bytes, so it fits one onchain chunk), drawn from `assets/toolz-art.svg`. Open `assets/toolz-preview.html` in a browser to look at the exact bytes that will go onchain. They are stored forever.
 
-```bash
-bun run toolz:image
-```
-
-This writes `assets/toolz.webp` (512 px, at most 24,000 bytes, so it fits one onchain chunk) and `assets/toolz-preview.html`. Open the preview in a browser and check it looks right. Whatever is in `assets/toolz.webp` is what goes onchain, forever.
+To use your own artwork instead, save it as `assets/toolz-original.png` and run `bun run toolz:image`. To redraw the included artwork, run `bun run toolz:art && bun run toolz:image assets/toolz-art.svg`.
 
 Write down the fingerprint to compare after deployment:
 
 ```bash
-cast keccak 0x$(xxd -p -c 0 assets/toolz.webp)
+cast keccak 0x$(od -An -v -tx1 assets/toolz.webp | tr -d " \n")
 ```
 
 Commit `assets/toolz.webp` so anyone can reproduce your deployment.
@@ -88,7 +84,7 @@ If guessing fails, give the arguments yourself (they include the picture):
 ```bash
 cast abi-encode "constructor(address,address,uint64,uint64,string,bytes)" \
   0x36A9BcF687899a82BAe5DE66F0F9e985349fE637 0xDc54783B854A029F7E3a8e78C48b799D6a4Cd3c8 0 0 image/webp \
-  0x$(xxd -p -c 0 assets/toolz.webp) > /tmp/toolz-args.txt
+  0x$(od -An -v -tx1 assets/toolz.webp | tr -d " \n") > /tmp/toolz-args.txt
 forge verify-contract <TOOLZ> contracts/Toolz.sol:Toolz --chain 56 --verifier etherscan \
   --etherscan-api-key $ETHERSCAN_API_KEY --compiler-version 0.8.28 --num-of-optimizations 200 --evm-version cancun \
   --constructor-args-path /tmp/toolz-args.txt --watch
